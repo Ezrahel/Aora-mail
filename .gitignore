@@ -51,3 +51,5 @@ next-env.d.ts
 .env.production
 deploy/vps/.env.production
 !.env.production.example
+deploy/vps/.current-tag
+deploy/vps/.previous-tag

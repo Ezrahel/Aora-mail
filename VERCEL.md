@@ -1,4 +1,10 @@
-# Vercel (website only)
+# Vercel (optional alternative)
+
+The default deployment now runs the website on the OVHcloud VPS too (see
+`DEPLOYMENT.md`). Use this only if you prefer hosting the website on Vercel; in
+that case point `@`/`www` at Vercel instead of the VPS and set
+`TRUST_PROXY_HOPS=2` for the API.
+
 
 Vercel hosts the Next.js site and dashboard at `https://joinaoramail.com`.
 The API **no longer runs on Vercel**: Vercel Functions have no static outbound

@@ -1,8 +1,8 @@
 # Aora Mail
 
 > **Current state (December 2026).** Mail is hosted on Aora's own Mailcow server
-> (`mail.joinaoramail.com`, OVHcloud VPS). MXroute is no longer used. The site runs on
-> Vercel at `https://joinaoramail.com`; the API runs on the VPS. See `DEPLOYMENT.md` for
+> (`mail.joinaoramail.com`, OVHcloud VPS). MXroute is no longer used. The website and API
+> also run on that VPS (`https://joinaoramail.com`, `deploy/vps/deploy.sh`). See `DEPLOYMENT.md` for
 > deployment, DNS and rollback, and `server/README.md` for the provisioning model.
 > The build specification below is kept for history; where it says MXroute, read Mailcow.
 
