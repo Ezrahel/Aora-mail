@@ -10,7 +10,7 @@ import { requestIdMiddleware } from './common/middleware/request-id';
 import { csrfProtection } from './common/middleware/csrf';
 import { errorHandler } from './common/middleware/error-handler';
 import { generalLimiter, loginLimiter, registerLimiter, passwordResetLimiter, domainVerifyLimiter, mailboxCreateLimiter, paymentLimiter } from './common/middleware/rate-limit';
-import { authMiddleware, loadUserMiddleware } from './common/middleware/auth';
+import { authMiddleware, loadUserMiddleware, requireAuth, requireOrgRole } from './common/middleware/auth';
 
 import { authRouter } from './modules/auth/auth.router';
 import { plansRouter } from './modules/plans/plans.router';
@@ -29,6 +29,11 @@ import { getRedis } from './lib/redis';
 
 export function createApp(): express.Express {
   const app = express();
+  app.disable('x-powered-by');
+  // Behind Mailcow's nginx (and optionally Vercel's rewrite proxy). Trusting an
+  // exact hop count keeps req.ip / req.protocol correct without letting
+  // clients spoof X-Forwarded-For.
+  if (env.TRUST_PROXY_HOPS > 0) app.set('trust proxy', env.TRUST_PROXY_HOPS);
 
   // Cockroach/Prisma represents 64-bit byte counters as bigint. Express uses
   // JSON.stringify for every response, which otherwise throws on bigint and
@@ -51,6 +56,13 @@ export function createApp(): express.Express {
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-Id', 'X-Admin-Token', 'X-CSRF-Token'],
   }));
   app.use(cookieParser());
+  // TLS terminates at the reverse proxy; refuse plain-HTTP API traffic in production.
+  if (env.isProduction && env.TRUST_PROXY_HOPS > 0) {
+    app.use((req, res, next) => {
+      if (req.secure || req.path.startsWith('/health')) return next();
+      res.status(400).json({ error: { code: 'HTTPS_REQUIRED', message: 'HTTPS is required.' } });
+    });
+  }
   app.use(requestIdMiddleware);
 
   app.use(pinoHttp({
@@ -83,8 +95,9 @@ export function createApp(): express.Express {
         try { await redis.ping(); redisStatus = 'ok'; } catch { redisStatus = 'degraded'; }
       }
       res.json({ status: 'ready', checks: { database: 'ok', redis: redisStatus } });
-    } catch (err) {
-      res.status(503).json({ status: 'not_ready', error: String(err) });
+    } catch {
+      // Do not leak connection strings or driver messages on a public probe.
+      res.status(503).json({ status: 'not_ready', checks: { database: 'unavailable' } });
     }
   });
 
@@ -146,7 +159,7 @@ export function createApp(): express.Express {
   mount('/usage', usageRouter);
 
   const dashboardRouter = express.Router();
-  dashboardRouter.use(authMiddleware, loadUserMiddleware);
+  dashboardRouter.use(authMiddleware, loadUserMiddleware, requireAuth);
   dashboardRouter.get('/', async (req, res, next) => {
     try {
       const orgId = (req as unknown as { organizationId: string }).organizationId;
@@ -158,21 +171,23 @@ export function createApp(): express.Express {
       ]);
       const org = await prisma.organization.findUnique({ where: { id: orgId } });
       const storageUsed = mailboxes.reduce((s, m) => s + Number(m.usedBytes), 0);
-      const storageAvailable = mailboxes.reduce((s, m) => s + Number(m.quotaBytes), 0) || 5 * 1024 * 1024 * 1024;
+      const storageAvailable = mailboxes.reduce((s, m) => s + Number(m.quotaBytes), 0);
       const items: Array<{ label: string; status: string; detail?: string }> = [];
       if (domains.length === 0) {
         items.push({ label: 'Domain', status: 'pending', detail: 'Not added yet' });
       } else {
         const d = domains[0];
-        items.push({ label: 'Domain', status: ['verified', 'active'].includes(d.status) ? 'done' : 'pending', detail: d.name });
+        items.push({ label: 'Domain', status: d.status === 'active' ? 'done' : d.status === 'error' || d.status === 'suspended' ? 'error' : d.ownershipVerifiedAt ? 'warning' : 'pending', detail: d.ownershipVerifiedAt ? d.name : `${d.name} — ownership not verified` });
         const records = await prisma.dnsRecord.findMany({ where: { domainId: d.id } });
-        const required = records.filter((r) => r.host !== '_dmarc');
+        const required = records.filter((r) => r.required && r.host !== '_aora-verification');
         const verified = required.filter((r) => r.status === 'verified');
         items.push({ label: 'DNS', status: verified.length === required.length && required.length > 0 ? 'done' : verified.length > 0 ? 'warning' : 'pending', detail: `${verified.length}/${required.length} required records verified` });
       }
       if (mailboxes.length === 0) items.push({ label: 'Mailbox', status: 'pending', detail: 'None created' });
       else items.push({ label: 'Mailbox', status: 'done', detail: mailboxes[0].email });
       const subPublic = subscription ? {
+        gracePeriodEndsAt: subscription.gracePeriodEndsAt?.toISOString(),
+        suspendedAt: subscription.suspendedAt?.toISOString(),
         id: subscription.id,
         planId: subscription.planId,
         planName: subscription.plan.name,
@@ -184,7 +199,7 @@ export function createApp(): express.Express {
       } : null;
       res.json({
         data: {
-          account: { businessName: org?.name ?? '', subscription: subPublic, accountStatus: subPublic ? 'active' : 'setup_required' },
+          account: { businessName: org?.name ?? '', subscription: subPublic, accountStatus: !subPublic ? 'setup_required' : subscription!.status === 'suspended' ? 'suspended' : 'active' },
           email: { domainCount: domains.length, mailboxCount: mailboxes.length, storageUsedBytes: storageUsed, storageAvailableBytes: storageAvailable },
           setup: { items },
         },
@@ -195,7 +210,7 @@ export function createApp(): express.Express {
   mount('/dashboard', dashboardRouter);
 
   const onboardingRouter = express.Router();
-  onboardingRouter.use(authMiddleware, loadUserMiddleware);
+  onboardingRouter.use(authMiddleware, loadUserMiddleware, requireAuth);
   onboardingRouter.get('/', async (req, res, next) => {
     try {
       const orgId = (req as unknown as { organizationId: string }).organizationId;
@@ -212,7 +227,7 @@ export function createApp(): express.Express {
         if (!sub) currentStep = 'plan';
         else {
           completed.push('plan', 'payment');
-          const hasVerifiedDomain = domains.some((d) => ['verified', 'active'].includes(d.status));
+          const hasVerifiedDomain = domains.some((d) => d.status === 'active');
           if (!hasVerifiedDomain) currentStep = 'dns';
           else {
             if (!completed.includes('dns')) completed.push('dns');
@@ -231,10 +246,13 @@ export function createApp(): express.Express {
   mount('/onboarding', onboardingRouter);
 
   const accountRouter = express.Router();
-  accountRouter.use(authMiddleware, loadUserMiddleware);
+  accountRouter.use(authMiddleware, loadUserMiddleware, requireAuth);
   accountRouter.patch('/profile', async (req, res, next) => {
     try {
-      const { name, businessName } = req.body as { name: string; businessName: string };
+      const { name, businessName } = z.object({ name: z.string().trim().min(2).max(100).optional(), businessName: z.string().trim().min(2).max(100).optional() }).parse(req.body);
+      if (businessName && !['owner', 'admin'].includes(req.orgRole ?? '')) {
+        return requireOrgRole('owner', 'admin')(req, res, next);
+      }
       const userId = (req as unknown as { user: { id: string } }).user.id;
       const orgId = (req as unknown as { organizationId: string }).organizationId;
       if (name) await prisma.user.update({ where: { id: userId }, data: { name } });
@@ -249,7 +267,7 @@ export function createApp(): express.Express {
   mount('/admin', adminRouter);
 
   const supportRouter = express.Router();
-  supportRouter.use(authMiddleware, loadUserMiddleware);
+  supportRouter.use(authMiddleware, loadUserMiddleware, requireAuth);
   supportRouter.post('/', async (req, res, next) => {
     try {
       const { subject, message } = z.object({

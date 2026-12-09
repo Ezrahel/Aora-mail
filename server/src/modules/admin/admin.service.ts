@@ -64,7 +64,7 @@ export async function getMetrics(): Promise<unknown> {
 
 export async function listOrganizations(opts: { page: number; limit: number }): Promise<{ data: unknown[]; total: number }> {
   const [data, total] = await Promise.all([
-    prisma.organization.findMany({ include: { domains: true, mailboxes: true, subscriptions: { include: { plan: true } } }, skip: (opts.page - 1) * opts.limit, take: opts.limit, orderBy: { createdAt: 'desc' } }),
+    prisma.organization.findMany({ include: { domains: true, mailboxes: true, subscriptions: { include: { plan: true } }, members: { select: { role: true, user: { select: { id: true, email: true, name: true } } } } }, skip: (opts.page - 1) * opts.limit, take: opts.limit, orderBy: { createdAt: 'desc' } }),
     prisma.organization.count(),
   ]);
   return { data, total };
@@ -97,7 +97,11 @@ export async function listMailboxes(opts: { page: number; limit: number }): Prom
 
 export async function listCustomers(opts: { page: number; limit: number }): Promise<{ data: unknown[]; total: number }> {
   const [data, total] = await Promise.all([
-    prisma.user.findMany({ orderBy: { createdAt: 'desc' }, skip: (opts.page - 1) * opts.limit, take: opts.limit }),
+    // Explicit select: never return password hashes or reset/verification tokens.
+    prisma.user.findMany({
+      select: { id: true, email: true, name: true, emailVerified: true, isPlatformAdmin: true, createdAt: true, lockedUntil: true, memberships: { select: { organizationId: true, role: true } } },
+      orderBy: { createdAt: 'desc' }, skip: (opts.page - 1) * opts.limit, take: opts.limit,
+    }),
     prisma.user.count(),
   ]);
   return { data, total };
@@ -120,10 +124,51 @@ export async function listSubscriptions(opts: { page: number; limit: number }): 
 }
 
 export async function getProviderHealth(): Promise<unknown> {
-  const [mxRoute, cloudflare] = await Promise.all([
-    prisma.providerAccount.count({ where: { provider: 'mxroute' } }).then(() => ({ provider: 'mxroute', status: 'ok' as const, lastCheck: new Date().toISOString() })).catch(() => ({ provider: 'mxroute', status: 'degraded' as const })),
-    Promise.resolve({ provider: 'cloudflare', status: process.env.CLOUDFLARE_API_TOKEN ? ('ok' as const) : ('disabled' as const) }),
+  const { getEmailProvider } = await import('../../providers/email/provider-registry');
+  const { checkMailcowAccess } = await import('../network/outbound-ip.service');
+  const provider = getEmailProvider();
+  const [access, status, recentFailures, failedJobs, retrying] = await Promise.all([
+    checkMailcowAccess(),
+    provider.getServerStatus().catch(() => null),
+    prisma.provisioningJob.count({ where: { status: 'failed', updatedAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) } } }),
+    prisma.provisioningJob.count({ where: { status: 'failed' } }),
+    prisma.provisioningJob.count({ where: { status: 'retrying' } }),
   ]);
-  const recentFailures = await prisma.provisioningJob.count({ where: { status: 'failed', createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) } } });
-  return { providers: [mxRoute, cloudflare], recentFailures24h: recentFailures };
+  const containers = status?.containers ?? null;
+  const notRunning = containers?.filter((c) => c.state !== 'running').map((c) => c.name) ?? [];
+  return {
+    mailcow: {
+      api: access,
+      version: status?.version ?? null,
+      storage: status?.storage ?? null,
+      containers: containers ? { total: containers.length, running: containers.length - notRunning.length, notRunning } : null,
+    },
+    provisioning: { failedLast24h: recentFailures, failedTotal: failedJobs, awaitingRetry: retrying },
+  };
+}
+
+/** Compares what the database believes with what Mailcow actually hosts. */
+export async function reconcileCounts(): Promise<unknown> {
+  const { getEmailProvider } = await import('../../providers/email/provider-registry');
+  const provider = getEmailProvider();
+  const domains = await prisma.domain.findMany({ where: { providerDomainId: { not: null } }, include: { _count: { select: { mailboxes: true } } } });
+  const drift: { domain: string; issue: string }[] = [];
+  let liveMailboxes = 0; let liveBytes = 0;
+  for (const d of domains) {
+    try {
+      const live = await provider.getDomain(d.name);
+      if (!live) { drift.push({ domain: d.name, issue: 'missing on mail server' }); continue; }
+      liveMailboxes += live.mailboxCount;
+      liveBytes += live.usedBytes;
+      if (live.mailboxCount !== d._count.mailboxes) drift.push({ domain: d.name, issue: `mailboxes: db=${d._count.mailboxes} mailcow=${live.mailboxCount}` });
+    } catch {
+      drift.push({ domain: d.name, issue: 'could not query mail server' });
+    }
+  }
+  return {
+    database: { provisionedDomains: domains.length, mailboxes: await prisma.mailbox.count() },
+    mailcow: { mailboxesOnTrackedDomains: liveMailboxes, storageUsedBytes: liveBytes },
+    drift,
+    checkedAt: new Date().toISOString(),
+  };
 }

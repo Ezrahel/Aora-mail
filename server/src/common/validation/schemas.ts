@@ -1,3 +1,4 @@
+import { domainToASCII } from 'url';
 import { z } from 'zod';
 
 export const emailSchema = z.string().email('Please enter a valid email address');
@@ -6,13 +7,8 @@ const RESERVED_TLDS = new Set(['example', 'test', 'invalid', 'localhost']);
 const BLOCKED_DOMAINS = new Set(['mailinator.com', 'tempmail.com']);
 
 function toAsciiDomain(input: string): string {
-  try {
-    // Use WHATWG URL toASCII via punycode
-    const { toASCII } = require('punycode') as { toASCII: (s: string) => string };
-    return toASCII(input.toLowerCase().trim());
-  } catch {
-    return input.toLowerCase().trim();
-  }
+  const lower = input.toLowerCase().trim().replace(/\.$/, '');
+  return domainToASCII(lower) || lower;
 }
 
 export const domainNameSchema = z
@@ -79,3 +75,22 @@ export const paginationSchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
 });
+
+/** Database ids are cuid/uuid strings; reject anything else before it reaches a query. */
+export const idParamSchema = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/, 'Invalid id');
+
+/**
+ * Mailbox passwords: validated here and by Mailcow's own policy.
+ * Never logged or persisted by this application.
+ */
+export const mailboxPasswordSchema = z
+  .string()
+  .min(10, 'Use at least 10 characters')
+  .max(128, 'Password too long')
+  .regex(/[A-Za-z]/, 'Include at least one letter')
+  .regex(/[0-9]/, 'Include at least one number');
+
+export const emailListSchema = z
+  .array(emailSchema.transform((e) => e.toLowerCase().trim()))
+  .min(1, 'Add at least one destination')
+  .max(10, 'At most 10 destinations');

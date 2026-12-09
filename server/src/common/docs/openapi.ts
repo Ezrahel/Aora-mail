@@ -3,11 +3,12 @@ export const openApiSpec = {
   info: {
     title: 'Aora Business Email API',
     version: '1.0.0',
-    description: 'Orchestration layer abstracting MXroute, Cloudflare and Paystack. All provider credentials stay server-side.',
+    description: 'Aora Mail API: customer accounts, billing and provisioning on the Aora mail server (Mailcow). Mail-server credentials never leave the backend.',
   },
   servers: [
+    { url: 'https://joinaoramail.com/api/v1', description: 'Production (via the website)' },
+    { url: 'https://api.joinaoramail.com/api/v1', description: 'Production (direct)' },
     { url: 'http://localhost:4000/api/v1', description: 'Local' },
-    { url: 'https://api.aora.ng/api/v1', description: 'Production' },
   ],
   components: {
     securitySchemes: {

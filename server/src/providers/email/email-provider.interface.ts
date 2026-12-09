@@ -1,115 +1,115 @@
+/**
+ * Provider-neutral contract for mail infrastructure.
+ * Application modules depend on this, never on a concrete provider.
+ * All sizes are bytes unless a field name says otherwise.
+ */
+
+export interface DomainLimits {
+  maxMailboxes: number;
+  /** Largest quota a single mailbox may have. */
+  maxMailboxQuotaBytes: number;
+  /** Total quota for all mailboxes of the domain. */
+  totalQuotaBytes: number;
+  maxAliases: number;
+  /** Outbound messages per hour for the whole domain. */
+  sendLimitPerHour: number;
+}
+
 export interface CreateDomainInput {
   domain: string;
-  idempotencyKey?: string;
+  limits: DomainLimits;
+  /** Ownership markers stored on the provider object for reconciliation. */
+  tags: string[];
 }
 
 export interface ProviderDomain {
-  id: string;
   name: string;
-  status: string;
-  verificationKey?: string;
+  active: boolean;
+  mailboxCount: number;
+  usedBytes: number;
+  totalQuotaBytes: number;
+  maxMailboxes: number;
+  tags: string[];
 }
 
-export interface DeleteDomainInput {
-  domain: string;
-  providerDomainId?: string;
+export interface DkimRecord {
+  selector: string;
+  /** Host relative to the domain, e.g. `dkim._domainkey`. */
+  host: string;
+  /** Exact TXT record content. */
+  value: string;
 }
 
-export interface GetDomainInput {
-  domain: string;
-}
-
-export interface GetDomainDnsInput {
-  domain: string;
-}
-
-export interface ProviderDnsRecords {
-  mx: { host: string; value: string; priority: number }[];
-  spf: string;
-  dkim: { selector: string; value: string }[];
-  dmarc?: string;
-  verificationTxt?: { host: string; value: string };
-}
+export type MailboxActiveState = 'active' | 'login_disabled' | 'inactive';
 
 export interface CreateMailboxInput {
   domain: string;
   localPart: string;
+  displayName?: string;
   password: string;
   quotaBytes: number;
-  idempotencyKey?: string;
+  tags: string[];
 }
 
 export interface UpdateMailboxInput {
-  providerMailboxId: string;
+  displayName?: string;
   quotaBytes?: number;
   password?: string;
+  state?: MailboxActiveState;
 }
 
 export interface ProviderMailbox {
-  id: string;
   email: string;
+  displayName: string;
+  state: MailboxActiveState;
   quotaBytes: number;
   usedBytes: number;
-  status: 'active' | 'suspended' | 'pending' | 'error';
+  messages: number;
+  lastLoginAt?: string;
 }
 
-export interface DeleteMailboxInput {
-  providerMailboxId: string;
+export interface CreateAliasInput {
+  address: string;
+  destinations: string[];
+  comment?: string;
 }
 
-export interface SuspendMailboxInput {
-  providerMailboxId: string;
-}
-
-export interface UnsuspendMailboxInput {
-  providerMailboxId: string;
-}
-
-export interface CreateForwarderInput {
-  domain: string;
-  source: string;
-  destination: string;
-}
-
-export interface ProviderForwarder {
+export interface ProviderAlias {
   id: string;
-  source: string;
-  destination: string;
+  address: string;
+  destinations: string[];
+  active: boolean;
 }
 
-export interface DeleteForwarderInput {
-  forwarderId: string;
-  domain: string;
-  source: string;
-}
-
-export interface GetUsageInput {
-  domain?: string;
-  mailboxId?: string;
-}
-
-export interface ProviderUsage {
-  totalQuotaBytes: number;
-  usedBytes: number;
-  mailboxCount: number;
-  mailboxes: { id: string; email: string; usedBytes: number; quotaBytes: number }[];
+export interface ServerStatus {
+  version: string | null;
+  containers: { name: string; state: string; startedAt?: string }[] | null;
+  storage: { used: string; total: string; usedPercent: string } | null;
 }
 
 export interface EmailProvider {
   readonly name: string;
+  isConfigured(): boolean;
+
   createDomain(input: CreateDomainInput): Promise<ProviderDomain>;
-  deleteDomain(input: DeleteDomainInput): Promise<void>;
-  getDomain(input: GetDomainInput): Promise<ProviderDomain>;
-  getDomainDns(input: GetDomainDnsInput): Promise<ProviderDnsRecords>;
+  getDomain(domain: string): Promise<ProviderDomain | null>;
+  updateDomainLimits(domain: string, limits: DomainLimits): Promise<void>;
+  setDomainActive(domain: string, active: boolean): Promise<void>;
+  deleteDomain(domain: string): Promise<void>;
+  getDkim(domain: string): Promise<DkimRecord | null>;
+  ensureDkim(domain: string): Promise<DkimRecord>;
 
   createMailbox(input: CreateMailboxInput): Promise<ProviderMailbox>;
-  updateMailbox(input: UpdateMailboxInput): Promise<ProviderMailbox>;
-  deleteMailbox(input: DeleteMailboxInput): Promise<void>;
-  suspendMailbox(input: SuspendMailboxInput): Promise<void>;
-  unsuspendMailbox(input: UnsuspendMailboxInput): Promise<void>;
+  getMailbox(email: string): Promise<ProviderMailbox | null>;
+  listMailboxes(domain: string): Promise<ProviderMailbox[]>;
+  updateMailbox(email: string, input: UpdateMailboxInput): Promise<void>;
+  setMailboxSendLimit(email: string, perHour: number): Promise<void>;
+  deleteMailbox(email: string): Promise<void>;
 
-  createForwarder(input: CreateForwarderInput): Promise<ProviderForwarder>;
-  deleteForwarder(input: DeleteForwarderInput): Promise<void>;
+  createAlias(input: CreateAliasInput): Promise<ProviderAlias>;
+  listAliases(domain: string): Promise<ProviderAlias[]>;
+  updateAlias(id: string, input: { destinations?: string[]; active?: boolean }): Promise<void>;
+  deleteAlias(id: string): Promise<void>;
 
-  getUsage(input: GetUsageInput): Promise<ProviderUsage>;
+  getServerStatus(): Promise<ServerStatus>;
 }

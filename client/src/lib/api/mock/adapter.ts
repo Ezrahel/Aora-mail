@@ -360,9 +360,9 @@ export const mockApi = {
       throw new ApiClientError(404, { message: "Mailbox not found." });
     }
     return ok({
-      webmailUrl: "https://webmail.aora.ng",
-      imap: { host: "imap.aora.ng", port: 993, encryption: "SSL/TLS" },
-      smtp: { host: "smtp.aora.ng", port: 587, encryption: "STARTTLS" },
+      webmailUrl: "https://mail.joinaoramail.com/SOGo",
+      imap: { host: "mail.joinaoramail.com", port: 993, encryption: "SSL/TLS" },
+      smtp: { host: "mail.joinaoramail.com", port: 587, encryption: "STARTTLS" },
       username: mailbox.email,
     });
   },
@@ -406,8 +406,8 @@ export const mockApi = {
       localPart: input.localPart,
       domainId: domain.id,
       domainName: domain.name,
-      quotaBytes: input.quotaBytes,
-      usedBytes: Math.floor(input.quotaBytes * 0.02),
+      quotaBytes: 5 * 1024 ** 3,
+      usedBytes: Math.floor(5 * 1024 ** 3 * 0.02),
       status: "active",
       createdAt: new Date().toISOString(),
     };

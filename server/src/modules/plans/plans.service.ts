@@ -9,6 +9,7 @@ export interface PlanEntitlements {
   aliasesAllowed: boolean;
   forwardingAllowed: boolean;
   migrationIncluded: boolean;
+  sendLimitPerHour: number;
 }
 
 const CACHE_KEY = 'plans:all';
@@ -42,7 +43,7 @@ export async function getPlanBySlug(slug: string): Promise<unknown | null> {
   return plan ? toPublicPlan(plan) : null;
 }
 
-export function toPublicPlan(plan: { id: string; name: string; slug: string; annualPrice: number; monthlyPrice: number | null; maxMailboxes: number; mailboxQuotaGb: number; maxDomains: number; aliasesAllowed: boolean; forwardingAllowed: boolean; migrationIncluded: boolean }): unknown {
+export function toPublicPlan(plan: { id: string; name: string; slug: string; annualPrice: number; monthlyPrice: number | null; maxMailboxes: number; mailboxQuotaGb: number; maxDomains: number; aliasesAllowed: boolean; forwardingAllowed: boolean; migrationIncluded: boolean; sendLimitPerHour?: number }): unknown {
   return {
     id: plan.id,
     name: plan.name,
@@ -59,6 +60,7 @@ export function toPublicPlan(plan: { id: string; name: string; slug: string; ann
     aliasesAllowed: plan.aliasesAllowed,
     forwardingAllowed: plan.forwardingAllowed,
     migrationIncluded: plan.migrationIncluded,
+    sendLimitPerHour: plan.sendLimitPerHour ?? 100,
     features: buildFeatures(plan),
   };
 }
@@ -76,8 +78,9 @@ function buildFeatures(plan: { maxMailboxes: number; mailboxQuotaGb: number; ali
   return f;
 }
 
-export function getEntitlements(plan: { maxMailboxes: number; maxDomains: number; mailboxQuotaGb: number; aliasesAllowed: boolean; forwardingAllowed: boolean; migrationIncluded: boolean }): PlanEntitlements {
+export function getEntitlements(plan: { maxMailboxes: number; maxDomains: number; mailboxQuotaGb: number; aliasesAllowed: boolean; forwardingAllowed: boolean; migrationIncluded: boolean; sendLimitPerHour?: number }): PlanEntitlements {
   return {
+    sendLimitPerHour: plan.sendLimitPerHour ?? 100,
     maxMailboxes: plan.maxMailboxes,
     maxDomains: plan.maxDomains,
     mailboxQuotaGb: plan.mailboxQuotaGb,
@@ -114,4 +117,40 @@ export function canCreateDomain(ent: PlanEntitlements, currentCount: number): bo
 
 export function calculateQuotaBytes(ent: PlanEntitlements): number {
   return ent.mailboxQuotaGb * 1024 * 1024 * 1024;
+}
+
+/**
+ * Subscription statuses that keep existing mail flowing. `past_due` is the
+ * grace period: service continues but nothing new can be provisioned.
+ */
+const SERVICE_STATUSES = ['active', 'trialing', 'past_due'] as const;
+const PROVISIONING_STATUSES = ['active', 'trialing'];
+
+export interface ServiceState {
+  entitlements: PlanEntitlements | null;
+  status: string | null;
+  /** True only for paid/trialing subscriptions — required to create resources. */
+  canProvision: boolean;
+}
+
+export async function getServiceState(organizationId: string): Promise<ServiceState> {
+  const sub = await prisma.subscription.findFirst({
+    where: { organizationId, status: { in: [...SERVICE_STATUSES] } },
+    include: { plan: true },
+    orderBy: { createdAt: 'desc' },
+  });
+  if (!sub) return { entitlements: null, status: null, canProvision: false };
+  return { entitlements: getEntitlements(sub.plan), status: sub.status, canProvision: PROVISIONING_STATUSES.includes(sub.status) };
+}
+
+/** Mailcow domain limits derived from the plan — never from client input. */
+export function domainLimitsFor(ent: PlanEntitlements, aliasLimit: number): import('../../providers/email/email-provider.interface').DomainLimits {
+  const perMailbox = calculateQuotaBytes(ent);
+  return {
+    maxMailboxes: ent.maxMailboxes,
+    maxMailboxQuotaBytes: perMailbox,
+    totalQuotaBytes: perMailbox * ent.maxMailboxes,
+    maxAliases: ent.aliasesAllowed || ent.forwardingAllowed ? aliasLimit : 0,
+    sendLimitPerHour: ent.sendLimitPerHour * ent.maxMailboxes,
+  };
 }

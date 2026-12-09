@@ -12,12 +12,13 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DnsSetupPanel } from "@/components/dns/dns-setup-panel";
+import { generateMailboxPassword } from "@/lib/security/password";
 import { api } from "@/lib/api/client";
 import { readPendingDomain } from "@/lib/scene/address";
 import { ApiClientError } from "@/lib/api/errors";
 import { useAuth } from "@/lib/auth/auth-context";
 import { PLANS } from "@/lib/constants/plans";
-import { formatNaira, gbToBytes, cn } from "@/lib/formatting";
+import { formatNaira, cn } from "@/lib/formatting";
 import {
   createMailboxSchema,
   domainSchema,
@@ -365,8 +366,7 @@ function MailboxStep({
     defaultValues: {
       localPart: "info",
       domainId: "",
-      password: "Aora-Secure1!",
-      quotaBytes: gbToBytes(5),
+      password: "",
     },
   });
 
@@ -416,12 +416,27 @@ function MailboxStep({
         error={errors.domainId?.message}
         {...register("domainId")}
       />
-      <Input
-        label="Password"
-        error={errors.password?.message}
-        {...register("password")}
-      />
-      <input type="hidden" {...register("quotaBytes", { valueAsNumber: true })} />
+      <div className="flex items-end gap-2">
+        <div className="flex-1">
+          <Input
+            label="Password"
+            type="text"
+            autoComplete="new-password"
+            error={errors.password?.message}
+            {...register("password")}
+          />
+        </div>
+        <Button
+          type="button"
+          variant="secondary"
+          onClick={() => setValue("password", generateMailboxPassword(), { shouldValidate: true })}
+        >
+          Generate
+        </Button>
+      </div>
+      <p className="text-xs text-muted">
+        Save this password now. Aora does not store mailbox passwords, so it cannot be shown again (you can always reset it).
+      </p>
       <Button type="submit" variant="accent" loading={isSubmitting}>
         Create mailbox
       </Button>

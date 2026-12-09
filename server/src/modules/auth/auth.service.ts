@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import { v4 as uuid } from 'uuid';
@@ -6,7 +7,8 @@ import { env } from '../../config/env';
 import { AppError, conflict, unauthorized } from '../../common/errors/app-error';
 import type { AuthPayload } from '../../common/middleware/auth';
 import { createAuditLog } from '../audit/audit.service';
-import { sendTransactionalEmail } from './mailer.service';
+import { actionEmail, sendTransactionalEmail } from './mailer.service';
+import { passwordSchema } from '../../common/validation/schemas';
 
 const BCRYPT_ROUNDS = 10;
 
@@ -41,7 +43,7 @@ export async function register(input: { name: string; businessName: string; emai
       email,
       name: input.name,
       passwordHash,
-      emailVerifyToken: uuid(),
+      emailVerifyToken: crypto.randomBytes(32).toString('base64url'),
     },
   });
 
@@ -116,15 +118,29 @@ export async function verifyEmail(token: string): Promise<void> {
 export async function requestPasswordReset(email: string): Promise<void> {
   const user = await prisma.user.findUnique({ where: { email: email.toLowerCase().trim() } });
   if (!user) return; // Don't reveal existence
-  const token = uuid();
+  const token = crypto.randomBytes(32).toString('base64url');
   await prisma.user.update({ where: { id: user.id }, data: { resetToken: token, resetTokenExpiry: new Date(Date.now() + 60 * 60 * 1000) } });
-  await sendTransactionalEmail({ to: user.email, subject: 'Reset your Aora password', text: `Reset your password: ${env.CLIENT_URL}/reset-password?token=${encodeURIComponent(token)}` });
+  const content = actionEmail({
+    heading: 'Reset your password',
+    body: 'We received a request to reset the password for your Aora Mail account. This link expires in one hour.',
+    actionLabel: 'Choose a new password',
+    actionUrl: `${env.APP_URL}/reset-password?token=${encodeURIComponent(token)}`,
+    footer: 'If you did not ask for this, you can ignore this email; your password will not change.',
+  });
+  await sendTransactionalEmail({ to: user.email, subject: 'Reset your Aora Mail password', ...content });
 }
 
 export async function sendVerificationEmail(userId: string): Promise<void> {
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (!user?.emailVerifyToken) return;
-  await sendTransactionalEmail({ to: user.email, subject: 'Verify your Aora email', text: `Verify your email: ${env.CLIENT_URL}/verify-email?token=${encodeURIComponent(user.emailVerifyToken)}` });
+  const content = actionEmail({
+    heading: 'Confirm your email address',
+    body: `Welcome to Aora Mail, ${user.name}. Confirm this address so we can reach you about your account and billing.`,
+    actionLabel: 'Confirm email',
+    actionUrl: `${env.APP_URL}/verify-email?token=${encodeURIComponent(user.emailVerifyToken)}`,
+    footer: 'If you did not create an Aora Mail account, you can ignore this email.',
+  });
+  await sendTransactionalEmail({ to: user.email, subject: 'Confirm your Aora Mail email address', ...content });
 }
 
 export async function resetPassword(token: string, newPassword: string): Promise<void> {
@@ -132,6 +148,7 @@ export async function resetPassword(token: string, newPassword: string): Promise
   if (!user || !user.resetTokenExpiry || user.resetTokenExpiry < new Date()) {
     throw new AppError(400, 'VALIDATION_ERROR', 'Reset link is invalid or expired.');
   }
+  passwordSchema.parse(newPassword);
   const hash = await hashPassword(newPassword);
-  await prisma.user.update({ where: { id: user.id }, data: { passwordHash: hash, resetToken: null, resetTokenExpiry: null } });
+  await prisma.user.update({ where: { id: user.id }, data: { passwordHash: hash, resetToken: null, resetTokenExpiry: null, failedLoginAttempts: 0, lockedUntil: null } });
 }

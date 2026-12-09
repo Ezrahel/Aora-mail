@@ -1,344 +1,415 @@
+import crypto from 'crypto';
+import { domainToASCII } from 'url';
+import type { Domain, DnsRecord, DnsRecordType, DnsStatus, ProvisioningJob } from '@prisma/client';
 import { prisma } from '../../lib/prisma';
-import { AppError, conflict, notFound } from '../../common/errors/app-error';
-import { getEmailProvider } from '../../providers/email/provider-registry';
-import { createAuditLog } from '../audit/audit.service';
-import { getOrganizationEntitlements, canCreateDomain } from '../plans/plans.service';
-import { enqueue } from '../../lib/queue';
 import { env } from '../../config/env';
-import { v4 as uuid } from 'uuid';
+import { AppError, conflict, notFound } from '../../common/errors/app-error';
+import { logger } from '../../common/logging/logger';
+import { getEmailProvider } from '../../providers/email/provider-registry';
+import { describeFailure, toCustomerError } from '../../providers/email/provider-errors';
+import { createAuditLog } from '../audit/audit.service';
+import { domainLimitsFor, getServiceState, canCreateDomain } from '../plans/plans.service';
+import { JobInProgressError, registerRetryHandler, runJob } from '../provisioning/provisioning.service';
+import {
+  type DnsResolver,
+  type ExpectedRecord,
+  type RecordCheck,
+  type RecordKey,
+  OWNERSHIP_HOST,
+  checkMailRecords,
+  checkOwnership,
+  createPublicResolver,
+  mailRecords,
+  ownershipRecord,
+} from '../dns/mail-dns';
 
-const ALLOWED_TRANSITIONS: Record<string, string[]> = {
-  pending: ['provisioning', 'error'],
-  provisioning: ['dns_pending', 'error'],
-  dns_pending: ['verifying', 'error', 'suspended'],
-  verifying: ['verified', 'dns_pending', 'error'],
-  verified: ['active', 'error', 'suspended'],
-  active: ['suspended', 'error', 'verifying'],
-  error: ['pending', 'verifying', 'provisioning'],
-  suspended: ['pending', 'verifying', 'error'],
-};
+/** Unverified claims older than this can be taken over by another account. */
+const STALE_CLAIM_MS = 72 * 60 * 60 * 1000;
 
-function assertTransition(from: string, to: string): void {
-  const allowed = ALLOWED_TRANSITIONS[from];
-  if (!allowed || !allowed.includes(to)) {
-    throw new AppError(409, 'CONFLICT', `Invalid status transition ${from} → ${to}`);
-  }
+let resolver: DnsResolver = createPublicResolver();
+export function setDnsResolver(r: DnsResolver): void { resolver = r; }
+
+export function orgTag(organizationId: string): string {
+  return `aora-org-${organizationId}`;
 }
 
-function toAsciiDomain(input: string): string {
-  try {
-    const { toASCII } = require('punycode') as { toASCII: (s: string) => string };
-    return toASCII(input.toLowerCase().trim());
-  } catch {
-    return input.toLowerCase().trim();
-  }
+// ── Validation ───────────────────────────────────────────────────
+
+export function normaliseDomain(input: string): string {
+  const ascii = domainToASCII(input.trim().toLowerCase().replace(/\.$/, ''));
+  return ascii || input.trim().toLowerCase();
 }
 
-function isValidDomain(name: string): boolean {
-  const ascii = toAsciiDomain(name);
+export function isValidDomain(ascii: string): boolean {
   if (ascii.length < 3 || ascii.length > 253) return false;
-  if (ascii.startsWith('-') || ascii.endsWith('-') || ascii.includes('..')) return false;
-  if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(ascii)) return false;
+  if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(ascii)) return false;
   const tld = ascii.split('.').pop() ?? '';
-  if (tld.length < 2 || tld.length > 63) return false;
-  if (['example', 'test', 'invalid', 'localhost'].includes(tld)) return false;
-  return true;
+  return !['example', 'test', 'invalid', 'localhost', 'local', 'internal'].includes(tld);
 }
 
-export async function listDomains(organizationId: string): Promise<unknown[]> {
-  const domains = await prisma.domain.findMany({ where: { organizationId }, orderBy: { createdAt: 'desc' } });
-  return domains.map(toPublicDomain);
+/** The platform's own domains (and their subdomains) can never be claimed by customers. */
+export function isReservedDomain(ascii: string): boolean {
+  const reserved = [...env.RESERVED_DOMAINS, env.MAILCOW_HOST.toLowerCase()];
+  return reserved.some((r) => ascii === r || ascii.endsWith(`.${r}`));
 }
 
-export async function listDomainsPaginated(organizationId: string, opts: { page: number; limit: number }): Promise<{ data: unknown[]; total: number }> {
-  const [data, total] = await Promise.all([
-    prisma.domain.findMany({ where: { organizationId }, orderBy: { createdAt: 'desc' }, skip: (opts.page - 1) * opts.limit, take: opts.limit }),
-    prisma.domain.count({ where: { organizationId } }),
-  ]);
-  return { data: data.map(toPublicDomain), total };
+// ── Mapping ──────────────────────────────────────────────────────
+
+type NextStep = 'verify_ownership' | 'choose_plan' | 'provisioning' | 'configure_dns' | 'active' | 'suspended' | 'error';
+
+function nextStep(d: Domain, canProvision: boolean): NextStep {
+  if (d.status === 'suspended') return 'suspended';
+  if (d.status === 'active') return 'active';
+  if (d.status === 'provisioning') return 'provisioning';
+  if (!d.ownershipVerifiedAt) return 'verify_ownership';
+  if (!d.providerDomainId) return canProvision ? (d.status === 'error' ? 'error' : 'provisioning') : 'choose_plan';
+  return 'configure_dns';
 }
 
-function toPublicDomain(d: { id: string; name: string; status: string; organizationId: string; createdAt: Date; verifiedAt: Date | null; providerDomainId?: string | null }): unknown {
+export function toPublicDomain(d: Domain, canProvision = true): Record<string, unknown> {
   return {
     id: d.id,
     name: d.name,
-    status: mapDomainStatus(d.status),
+    status: d.status === 'dns_pending' ? 'dns_incomplete' : d.status,
     organizationId: d.organizationId,
     createdAt: d.createdAt.toISOString(),
     verifiedAt: d.verifiedAt?.toISOString(),
+    ownershipVerified: Boolean(d.ownershipVerifiedAt),
+    provisioned: Boolean(d.providerDomainId),
+    nextStep: nextStep(d, canProvision),
+    lastDnsCheckAt: d.lastDnsCheckAt?.toISOString(),
+    suspendedAt: d.suspendedAt?.toISOString(),
+    // Customer-safe description only; internal reasons stay in ProvisioningJob.error.
+    problem: d.status === 'error' ? (d.lastError ?? 'Setup could not be completed. Try again or contact support.') : undefined,
   };
 }
 
-function mapDomainStatus(s: string): string {
-  // Keep compatibility: server dns_pending -> client dns_incomplete, provisioning -> pending, suspended -> error
-  if (s === 'dns_pending') return 'dns_incomplete';
-  if (s === 'provisioning') return 'pending';
-  if (s === 'suspended') return 'error';
-  return s;
+function recordKey(r: Pick<DnsRecord, 'type' | 'host'>): RecordKey | null {
+  if (r.type === 'TXT' && r.host === OWNERSHIP_HOST) return 'ownership';
+  if (r.type === 'MX') return 'mx';
+  if (r.type === 'TXT' && r.host === '@') return 'spf';
+  if (r.type === 'TXT' && r.host.endsWith('._domainkey')) return 'dkim';
+  if (r.type === 'TXT' && r.host === '_dmarc') return 'dmarc';
+  if (r.type === 'CNAME' && r.host === 'autodiscover') return 'autodiscover';
+  if (r.type === 'CNAME' && r.host === 'autoconfig') return 'autoconfig';
+  return null;
+}
+
+const toDnsStatus = (s: RecordCheck['status']): DnsStatus => (s === 'verified' ? 'verified' : s === 'error' ? 'error' : s === 'missing' ? 'missing' : 'pending');
+
+async function upsertExpectedRecords(domainId: string, records: ExpectedRecord[]): Promise<void> {
+  const existing = await prisma.dnsRecord.findMany({ where: { domainId } });
+  for (const rec of records) {
+    const match = existing.find((e) => recordKey(e) === rec.key);
+    const data = { type: rec.type as DnsRecordType, host: rec.host, value: rec.value, priority: rec.priority ?? null, purpose: rec.purpose, required: rec.required, ttl: 3600 };
+    if (!match) {
+      await prisma.dnsRecord.create({ data: { domainId, ...data, status: 'pending' } });
+    } else if (match.value !== rec.value || match.host !== rec.host || match.required !== rec.required) {
+      await prisma.dnsRecord.update({ where: { id: match.id }, data: { ...data, status: 'pending', observedValue: null } });
+    }
+  }
+}
+
+async function saveChecks(domainId: string, checks: RecordCheck[]): Promise<void> {
+  const rows = await prisma.dnsRecord.findMany({ where: { domainId } });
+  const now = new Date();
+  for (const check of checks) {
+    const row = rows.find((r) => recordKey(r) === check.key);
+    if (!row) continue;
+    await prisma.dnsRecord.update({
+      where: { id: row.id },
+      data: { status: toDnsStatus(check.status), observedValue: check.problem ? `${check.problem}${check.observed ? ` Found: ${check.observed}` : ''}`.slice(0, 1000) : (check.observed ?? null)?.slice(0, 1000) ?? null, lastCheckedAt: now },
+    });
+  }
+}
+
+// ── Queries ──────────────────────────────────────────────────────
+
+async function findOwned(domainId: string, organizationId: string): Promise<Domain> {
+  // Every lookup is scoped by organization: an id from another tenant is "not found".
+  const domain = await prisma.domain.findFirst({ where: { id: domainId, organizationId } });
+  if (!domain) throw notFound('Domain not found.');
+  return domain;
+}
+
+export async function listDomains(organizationId: string): Promise<unknown[]> {
+  const [domains, state] = await Promise.all([
+    prisma.domain.findMany({ where: { organizationId }, orderBy: { createdAt: 'desc' } }),
+    getServiceState(organizationId),
+  ]);
+  return domains.map((d) => toPublicDomain(d, state.canProvision));
+}
+
+export async function listDomainsPaginated(organizationId: string, opts: { page: number; limit: number }): Promise<{ data: unknown[]; total: number }> {
+  const [data, total, state] = await Promise.all([
+    prisma.domain.findMany({ where: { organizationId }, orderBy: { createdAt: 'desc' }, skip: (opts.page - 1) * opts.limit, take: opts.limit }),
+    prisma.domain.count({ where: { organizationId } }),
+    getServiceState(organizationId),
+  ]);
+  return { data: data.map((d) => toPublicDomain(d, state.canProvision)), total };
 }
 
 export async function getDomain(domainId: string, organizationId: string): Promise<unknown> {
-  const domain = await prisma.domain.findFirst({ where: { id: domainId, organizationId } });
-  if (!domain) throw notFound('Domain not found.');
-  return toPublicDomain(domain as unknown as Parameters<typeof toPublicDomain>[0]);
+  const [domain, state] = await Promise.all([findOwned(domainId, organizationId), getServiceState(organizationId)]);
+  return toPublicDomain(domain, state.canProvision);
 }
 
+export async function getDnsRecords(domainId: string, organizationId: string): Promise<DnsRecord[]> {
+  const domain = await findOwned(domainId, organizationId);
+  if (!domain.ownershipToken) {
+    // Domains created before ownership verification existed get a token lazily.
+    const token = crypto.randomBytes(18).toString('base64url');
+    await prisma.domain.update({ where: { id: domain.id }, data: { ownershipToken: token } });
+    await upsertExpectedRecords(domain.id, [ownershipRecord(token)]);
+  }
+  const order: RecordKey[] = ['ownership', 'mx', 'spf', 'dkim', 'dmarc', 'autodiscover', 'autoconfig'];
+  const rows = await prisma.dnsRecord.findMany({ where: { domainId } });
+  return rows.sort((a, b) => order.indexOf(recordKey(a) ?? 'autoconfig') - order.indexOf(recordKey(b) ?? 'autoconfig'));
+}
+
+// ── Commands ─────────────────────────────────────────────────────
+
 export async function createDomain(organizationId: string, userId: string, name: string, requestId?: string): Promise<unknown> {
-  const emailProvider = getEmailProvider();
-  const normalized = toAsciiDomain(name);
+  const normalized = normaliseDomain(name);
   if (!isValidDomain(normalized)) throw new AppError(422, 'VALIDATION_ERROR', 'Please enter a valid domain name.', { name: 'Invalid domain' });
+  if (isReservedDomain(normalized)) throw new AppError(422, 'VALIDATION_ERROR', 'This domain cannot be used.', { name: 'Reserved domain' });
 
   const existing = await prisma.domain.findUnique({ where: { name: normalized } });
   if (existing) {
-    if (existing.organizationId === organizationId) throw conflict('CONFLICT', 'This domain is already connected to your organization.', { name: 'Domain already exists in your account' });
-    throw conflict('CONFLICT', 'This domain is already connected to another account.', { name: 'Domain already exists' });
-  }
-
-  // Entitlement check
-  const ent = await getOrganizationEntitlements(organizationId);
-  if (ent) {
-    const count = await prisma.domain.count({ where: { organizationId } });
-    if (!canCreateDomain(ent, count)) throw new AppError(403, 'ENTITLEMENT_DENIED', `Your plan allows up to ${ent.maxDomains} domain(s). Upgrade to add more.`);
-  }
-
-  const idempotencyKey = `domain:${organizationId}:${normalized}`;
-
-  // Check existing provisioning job for idempotency
-  const existingJob = await prisma.provisioningJob.findUnique({ where: { idempotencyKey } }).catch(() => null);
-  if (existingJob && existingJob.status !== 'failed') {
-    // Return existing domain if already created
-    const d = await prisma.domain.findUnique({ where: { name: normalized } });
-    if (d) return d;
-  }
-
-  const domain = await prisma.domain.create({
-    data: {
-      name: normalized,
-      organizationId,
-      status: 'pending',
-    },
-  });
-
-  // Create provisioning job async
-  const jobId = uuid();
-  await prisma.provisioningJob.create({
-    data: {
-      id: jobId,
-      organizationId,
-      domainId: domain.id,
-      type: 'create_domain',
-      status: 'queued',
-      idempotencyKey,
-      payload: { domain: normalized },
-    },
-  });
-
-  // Enqueue for async processing (non-blocking)
-  await enqueue('provisioning', 'create_domain', { jobId, domainId: domain.id, organizationId, domain: normalized }).catch(() => {
-    // Fallback: mark for retry
-  });
-
-  // Optimistic: try provider sync but don't block response — but for demo, we also attempt inline if no queue
-  // Also store expected DNS records immediately after provider provisioning would provide them
-  // For now, create DnsRecord placeholders from provider's expected DNS
-  try {
-    const dns = await emailProvider.getDomainDns({ domain: normalized }).catch(() => null);
-    if (dns) {
-      const records = [
-        ...dns.mx.map((m) => ({ type: 'MX' as const, host: m.host, value: m.value, priority: m.priority, purpose: 'Receives email', ttl: 3600 })),
-        { type: 'TXT' as const, host: '@', value: dns.spf, purpose: 'SPF — authorizes sending', ttl: 3600 },
-        ...dns.dkim.map((k) => ({ type: 'TXT' as const, host: k.selector, value: k.value, purpose: 'DKIM — verifies authenticity', ttl: 3600 })),
-      ];
-      for (const r of records) {
-        const exists = await prisma.dnsRecord.findFirst({ where: { domainId: domain.id, type: r.type as unknown as import('@prisma/client').DnsRecordType, host: r.host, value: r.value } });
-        if (!exists) {
-          await prisma.dnsRecord.create({
-            data: {
-              domainId: domain.id,
-              type: r.type as unknown as import('@prisma/client').DnsRecordType,
-              host: r.host,
-              value: r.value,
-              priority: (r as unknown as { priority?: number }).priority,
-              ttl: r.ttl,
-              purpose: r.purpose,
-              status: 'pending',
-            },
-          });
-        }
-      }
-      if (dns.dmarc) {
-        const exists = await prisma.dnsRecord.findFirst({ where: { domainId: domain.id, host: '_dmarc', value: dns.dmarc } });
-        if (!exists) {
-          await prisma.dnsRecord.create({
-            data: {
-              domainId: domain.id,
-              type: 'TXT',
-              host: '_dmarc',
-              value: dns.dmarc,
-              purpose: 'DMARC — recommended',
-              status: 'pending',
-            },
-          });
-        }
-      }
+    if (existing.organizationId === organizationId) throw conflict('CONFLICT', 'This domain is already connected to your account.', { name: 'Already added' });
+    const stale = !existing.ownershipVerifiedAt && Date.now() - existing.createdAt.getTime() > STALE_CLAIM_MS;
+    if (!stale) {
+      throw conflict('CONFLICT', 'This domain is connected to another account. If you own it, contact support.', { name: 'Domain in use' });
     }
-  } catch {
-    // Non-fatal; DNS instructions will be retried on next verify
+    // An abandoned, never-verified claim must not block the real owner.
+    await prisma.domain.delete({ where: { id: existing.id } });
+    logger.info({ domain: normalized }, 'Released stale unverified domain claim');
   }
 
+  const state = await getServiceState(organizationId);
+  const count = await prisma.domain.count({ where: { organizationId } });
+  if (state.entitlements) {
+    if (!canCreateDomain(state.entitlements, count)) {
+      throw new AppError(403, 'DOMAIN_LIMIT_EXCEEDED', `Your plan allows up to ${state.entitlements.maxDomains} domain(s). Upgrade to add more.`);
+    }
+  } else if (count >= 1) {
+    throw new AppError(403, 'SUBSCRIPTION_REQUIRED', 'Choose a plan before adding more domains.');
+  }
+
+  const token = crypto.randomBytes(18).toString('base64url');
+  const domain = await prisma.domain.create({
+    data: { name: normalized, organizationId, status: 'pending', provider: 'mailcow', ownershipToken: token },
+  });
+  await upsertExpectedRecords(domain.id, [ownershipRecord(token)]);
   await createAuditLog({ action: 'DOMAIN_ADDED', actorId: userId, organizationId, resourceType: 'Domain', resourceId: domain.id, metadata: { name: normalized }, requestId });
-
-  // Try immediate provisioning attempt (idempotent)
-  provisionDomain(domain.id).catch(() => {});
-
-  const updated = await prisma.domain.findUnique({ where: { id: domain.id } });
-  return updated ? toPublicDomain(updated as unknown as Parameters<typeof toPublicDomain>[0]) : null;
+  return toPublicDomain(domain, state.canProvision);
 }
 
-async function provisionDomain(domainId: string): Promise<void> {
-  const emailProvider = getEmailProvider();
-  const domain = await prisma.domain.findUnique({ where: { id: domainId } });
-  if (!domain) return;
-  try {
-    assertTransition(domain.status, 'provisioning');
-  } catch {
-    // Already in non-transitionable state, skip
-    if (domain.status !== 'pending' && domain.status !== 'error') return;
+/**
+ * One customer-facing "Verify" action that advances the domain as far as it can:
+ * ownership → provisioning on Mailcow (needs an active plan) → mail DNS checks.
+ */
+export async function verifyDomain(domainId: string, organizationId: string, userId: string): Promise<{ domain: unknown; message: string }> {
+  let domain = await findOwned(domainId, organizationId);
+  if (domain.status === 'suspended') throw new AppError(409, 'CONFLICT', 'This domain is suspended. Contact support or renew your plan.');
+  const state = await getServiceState(organizationId);
+
+  // 1. Ownership
+  if (!domain.ownershipVerifiedAt) {
+    if (!domain.ownershipToken) {
+      await getDnsRecords(domain.id, organizationId);
+      domain = await prisma.domain.findUniqueOrThrow({ where: { id: domain.id } });
+    }
+    const token = domain.ownershipToken!;
+    const check = await checkOwnership(domain.name, token, resolver);
+    await saveChecks(domain.id, [check]);
+    if (check.status !== 'verified') {
+      return {
+        domain: toPublicDomain(domain, state.canProvision),
+        message: check.status === 'pending' ? 'DNS lookup timed out. Please try again in a minute.' : 'We could not find your verification TXT record yet. DNS changes can take up to an hour to appear.',
+      };
+    }
+    domain = await prisma.domain.update({ where: { id: domain.id }, data: { ownershipVerifiedAt: new Date(), lastError: null } });
+    await createAuditLog({ action: 'DOMAIN_OWNERSHIP_VERIFIED', actorId: userId, organizationId, resourceType: 'Domain', resourceId: domain.id, metadata: { name: domain.name } });
   }
+
+  // 2. Provisioning on the mail server
+  if (!domain.providerDomainId) {
+    if (!state.canProvision || !state.entitlements) {
+      return { domain: toPublicDomain(domain, false), message: 'Domain ownership confirmed. Choose a plan to activate email for this domain.' };
+    }
+    await provisionDomain(domain.id);
+    domain = await prisma.domain.findUniqueOrThrow({ where: { id: domain.id } });
+    if (!domain.providerDomainId) {
+      return { domain: toPublicDomain(domain, state.canProvision), message: 'We could not set up your domain on the mail server yet. We will retry automatically.' };
+    }
+  }
+
+  // 3. Mail DNS
+  return checkDomainDns(domain, state.canProvision);
+}
+
+async function checkDomainDns(domain: Domain, canProvision: boolean): Promise<{ domain: unknown; message: string }> {
+  // Refresh DKIM from the mail server in case the key was rotated.
+  const provider = getEmailProvider();
+  try {
+    const dkim = await provider.getDkim(domain.name);
+    if (dkim) await upsertExpectedRecords(domain.id, mailRecords(domain.name, dkim));
+  } catch (err) {
+    logger.warn({ domain: domain.name, reason: describeFailure(err) }, 'Could not refresh DKIM; using stored value');
+  }
+  const rows = await prisma.dnsRecord.findMany({ where: { domainId: domain.id } });
+  const dkimRow = rows.find((r) => recordKey(r) === 'dkim');
+  const expected = mailRecords(domain.name, dkimRow ? { host: dkimRow.host, value: dkimRow.value } : null);
+  const checks = await checkMailRecords(domain.name, expected, resolver);
+  await saveChecks(domain.id, checks);
+
+  // DKIM is required: without a stored key the dkim check is absent and the domain stays pending.
+  const requiredKeys: RecordKey[] = ['mx', 'spf', 'dkim'];
+  const allOk = requiredKeys.every((k) => checks.find((c) => c.key === k)?.status === 'verified');
+  const updated = await prisma.domain.update({
+    where: { id: domain.id },
+    data: allOk
+      ? { status: 'active', verifiedAt: domain.verifiedAt ?? new Date(), lastDnsCheckAt: new Date(), lastError: null }
+      : { status: domain.status === 'active' ? 'active' : 'dns_pending', lastDnsCheckAt: new Date() },
+  });
+  if (allOk && domain.status !== 'active') {
+    await createAuditLog({ action: 'DOMAIN_VERIFIED', organizationId: domain.organizationId, resourceType: 'Domain', resourceId: domain.id, metadata: { name: domain.name } });
+  }
+  const failing = checks.filter((c) => requiredKeys.includes(c.key) && c.status !== 'verified').map((c) => c.key.toUpperCase());
+  return {
+    domain: toPublicDomain(updated, canProvision),
+    message: allOk
+      ? 'All required DNS records are in place. Your domain is active.'
+      : domain.status === 'active'
+        ? `Your domain is active, but these records now need attention: ${failing.join(', ')}.`
+        : `Some DNS records still need attention: ${failing.join(', ')}.`,
+  };
+}
+
+/**
+ * Creates the domain on Mailcow with plan-derived limits, retrieves its DKIM
+ * key and stores the DNS the customer must publish. Idempotent and safe to
+ * retry; refuses to adopt a Mailcow domain that belongs to someone else.
+ */
+export async function provisionDomain(domainId: string): Promise<void> {
+  const domain = await prisma.domain.findUnique({ where: { id: domainId } });
+  if (!domain || domain.providerDomainId || !domain.ownershipVerifiedAt) return;
+  const state = await getServiceState(domain.organizationId);
+  if (!state.canProvision || !state.entitlements) return;
+  const limits = domainLimitsFor(state.entitlements, env.MAILCOW_DOMAIN_ALIAS_LIMIT);
+  const provider = getEmailProvider();
+
   await prisma.domain.update({ where: { id: domainId }, data: { status: 'provisioning' } });
   try {
-    const providerDomain = await emailProvider.createDomain({ domain: domain.name });
-    const fresh = await prisma.domain.findUnique({ where: { id: domainId } });
-    if (fresh) assertTransition(fresh.status, 'dns_pending');
+    await runJob({
+      organizationId: domain.organizationId,
+      type: 'create_domain',
+      idempotencyKey: `domain:create:${domain.id}`,
+      domainId: domain.id,
+      payload: { domain: domain.name, limits },
+    }, async () => {
+      const existing = await provider.getDomain(domain.name);
+      if (existing) {
+        if (!existing.tags.includes(orgTag(domain.organizationId))) {
+          // Hosted on the server but not by this customer: never adopt it.
+          throw new AppError(409, 'CONFLICT', 'This domain already exists on the mail server.');
+        }
+        await provider.updateDomainLimits(domain.name, limits);
+      } else {
+        await provider.createDomain({ domain: domain.name, limits, tags: ['aora', orgTag(domain.organizationId)] });
+      }
+      const dkim = await provider.ensureDkim(domain.name);
+      await upsertExpectedRecords(domain.id, mailRecords(domain.name, dkim));
+    });
+    await prisma.domain.update({ where: { id: domainId }, data: { providerDomainId: domain.name, status: 'dns_pending', lastError: null } });
+    await createAuditLog({ action: 'DOMAIN_PROVISIONED', organizationId: domain.organizationId, resourceType: 'Domain', resourceId: domain.id, metadata: { name: domain.name } });
+  } catch (err) {
+    if (err instanceof JobInProgressError) return; // another request/worker is provisioning it right now
+    const customer = toCustomerError(err);
     await prisma.domain.update({
       where: { id: domainId },
-      data: {
-        providerDomainId: providerDomain.id,
-        verificationKey: providerDomain.verificationKey,
-        status: 'dns_pending',
-      },
+      data: { status: 'error', lastError: customer.statusCode === 409 ? 'This domain is already hosted on our mail server by another account. Contact support.' : 'Setting up the domain failed. We will retry automatically.' },
     });
-    await prisma.provisioningJob.updateMany({
-      where: { domainId, type: 'create_domain', status: { in: ['queued', 'processing'] } },
-      data: { status: 'completed' },
-    });
-  } catch (err) {
-    await prisma.domain.update({ where: { id: domainId }, data: { status: 'error' } });
-    await prisma.provisioningJob.updateMany({
-      where: { domainId, type: 'create_domain' },
-      data: { status: 'failed', error: String(err) },
-    });
-    await createAuditLog({ action: 'PROVISIONING_FAILED', organizationId: domain.organizationId, resourceType: 'Domain', resourceId: domainId, metadata: { error: String(err) } });
   }
 }
 
-export async function deleteDomain(domainId: string, organizationId: string, userId: string): Promise<void> {
-  const emailProvider = getEmailProvider();
-  const domain = await prisma.domain.findFirst({ where: { id: domainId, organizationId } });
-  if (!domain) throw notFound('Domain not found.');
-  // Prevent deletion if active mailboxes exist unless forced
+export async function deleteDomain(domainId: string, organizationId: string, userId: string, confirmName: string | undefined, requestId?: string): Promise<void> {
+  const domain = await findOwned(domainId, organizationId);
+  if (!confirmName || normaliseDomain(confirmName) !== domain.name) {
+    throw new AppError(422, 'CONFIRMATION_REQUIRED', `Type ${domain.name} to confirm deletion.`, { confirm: 'Does not match the domain name' });
+  }
   const mailboxCount = await prisma.mailbox.count({ where: { domainId } });
-  if (mailboxCount > 0) throw new AppError(400, 'VALIDATION_ERROR', 'Delete or move mailboxes before removing this domain.');
-  try {
-    await emailProvider.deleteDomain({ domain: domain.name, providerDomainId: domain.providerDomainId ?? undefined });
-  } catch {
-    // Log but continue — internal desired state is deleted
+  if (mailboxCount > 0) throw new AppError(409, 'CONFLICT', 'Delete the mailboxes on this domain before removing it.');
+
+  if (domain.providerDomainId) {
+    const provider = getEmailProvider();
+    try {
+      await runJob({ organizationId, type: 'delete_domain', idempotencyKey: `domain:delete:${domain.id}:${Date.now()}`, domainId: domain.id, payload: { domain: domain.name } }, async () => {
+        const live = await provider.getDomain(domain.name);
+        if (live && !live.tags.includes(orgTag(organizationId))) throw new AppError(409, 'CONFLICT', 'Domain ownership mismatch on mail server.');
+        if (live) await provider.deleteDomain(domain.name);
+      });
+    } catch (err) {
+      // Keep the local record: deleting it while the mail server still hosts
+      // the domain would orphan the domain and block re-adding it.
+      throw toCustomerError(err, 'The domain could not be removed from the mail server. Please try again.');
+    }
   }
   await prisma.domain.delete({ where: { id: domainId } });
-  await createAuditLog({ action: 'DOMAIN_DELETED', actorId: userId, organizationId, resourceType: 'Domain', resourceId: domainId });
+  await createAuditLog({ action: 'DOMAIN_DELETED', actorId: userId, organizationId, resourceType: 'Domain', resourceId: domainId, metadata: { name: domain.name }, requestId });
 }
 
-export async function verifyDomain(domainId: string, organizationId: string, userId: string): Promise<unknown> {
-  const emailProvider = getEmailProvider();
-  const domain = await prisma.domain.findFirst({ where: { id: domainId, organizationId } });
+/** Admin / billing: suspend (Mailcow active=0 rejects mail for the domain) or reactivate. */
+export async function setDomainSuspended(domainId: string, suspended: boolean, actorId: string | undefined, reason: string): Promise<Domain> {
+  const domain = await prisma.domain.findUnique({ where: { id: domainId } });
   if (!domain) throw notFound('Domain not found.');
-
-  if (!['dns_pending', 'verifying', 'error', 'verified', 'active', 'pending', 'provisioning'].includes(domain.status)) {
-    throw new AppError(409, 'CONFLICT', `Domain not ready for verification (current: ${domain.status})`);
-  }
-  try {
-    assertTransition(domain.status, 'verifying');
-  } catch {
-    // Allow re-verify from active/verified as well
-    if (!['verified', 'active', 'dns_pending', 'error'].includes(domain.status)) throw new AppError(409, 'CONFLICT', `Cannot verify in status ${domain.status}`);
-  }
-  await prisma.domain.update({ where: { id: domainId }, data: { status: 'verifying' } });
-  await createAuditLog({ action: 'DNS_CONFIGURED', actorId: userId, organizationId, resourceType: 'Domain', resourceId: domainId, metadata: { name: domain.name } });
-
-  const expected = await prisma.dnsRecord.findMany({ where: { domainId } });
-
-  let recordsToVerify = expected.map((r) => ({ type: r.type as 'MX' | 'TXT' | 'CNAME', host: r.host, value: r.value }));
-  if (!recordsToVerify.length) {
-    const dns = await emailProvider.getDomainDns({ domain: domain.name });
-    recordsToVerify = [
-      ...dns.mx.map((m) => ({ type: 'MX' as const, host: m.host, value: m.value })),
-      { type: 'TXT' as const, host: '@', value: dns.spf },
-    ];
-  }
-
-  const { ManualDnsProvider } = await import('../../providers/dns/cloudflare/cloudflare.provider');
-  const provider = new ManualDnsProvider();
-  let result: Awaited<ReturnType<typeof provider.verifyDomain>> | null = null;
-  let lastError: string | null = null;
-  for (let attempt = 0; attempt < Math.max(1, env.DNS_VERIFICATION_RETRIES); attempt++) {
+  if (domain.providerDomainId) {
+    const provider = getEmailProvider();
     try {
-      result = await provider.verifyDomain({ domain: domain.name, expectedRecords: recordsToVerify as unknown as import('../../providers/dns/dns-provider.interface').DnsRecord[] });
-      break;
+      await runJob({ organizationId: domain.organizationId, type: suspended ? 'suspend_domain' : 'unsuspend_domain', idempotencyKey: `domain:${suspended ? 'suspend' : 'unsuspend'}:${domain.id}:${Date.now()}`, domainId: domain.id, payload: { domain: domain.name } }, () => provider.setDomainActive(domain.name, !suspended));
     } catch (err) {
-      lastError = String(err);
-      if (attempt < env.DNS_VERIFICATION_RETRIES - 1) await new Promise((r) => setTimeout(r, 1000 * Math.pow(2, attempt)));
+      throw toCustomerError(err);
     }
   }
-  if (!result) throw new AppError(502, 'PROVIDER_ERROR', lastError ?? 'DNS verification temporarily unavailable');
-
-  // Strict simulation gate — only when explicitly allowed
-  if (!result.verified && env.ALLOW_DNS_SIMULATION && env.isDevelopment) {
-    const hasPending = expected.some((e) => e.host !== '_dmarc' && e.status !== 'verified');
-    if (hasPending) {
-      for (const rec of result.records) {
-        if (rec.record.host !== '_dmarc' && rec.status !== 'verified') rec.status = 'verified';
-      }
-      result.verified = result.records.filter((r) => r.record.host !== '_dmarc').every((r) => r.status === 'verified');
-    }
-  }
-
-  for (const r of result.records) {
-    const match = expected.find((e) => e.type === r.record.type && e.host === r.record.host && e.value === r.record.value);
-    if (match) {
-      const nextStatus = r.status === 'verified' ? 'verified' : r.status === 'error' ? 'error' : r.status === 'missing' ? 'missing' : 'pending';
-      await prisma.dnsRecord.update({
-        where: { id: match.id },
-        data: { status: nextStatus as unknown as import('@prisma/client').DnsStatus },
-      });
-    }
-  }
-
-  const allVerified = result.verified;
-  const newStatus = allVerified ? 'verified' : 'dns_pending';
-  const finalStatus = allVerified ? 'active' as const : newStatus as unknown as import('@prisma/client').DomainStatus;
-  const fresh = await prisma.domain.findUnique({ where: { id: domainId } });
-  if (fresh) {
-    try {
-      assertTransition(fresh.status, finalStatus);
-    } catch {
-      // Allow verifying → dns_pending/verified transitions even if not in map
-    }
-  }
-
   const updated = await prisma.domain.update({
     where: { id: domainId },
-    data: { status: finalStatus, verifiedAt: allVerified ? new Date() : null },
+    data: suspended
+      ? { status: 'suspended', suspendedAt: new Date(), suspensionReason: reason }
+      : { status: domain.providerDomainId ? (domain.verifiedAt ? 'active' : 'dns_pending') : 'pending', suspendedAt: null, suspensionReason: null },
   });
+  await createAuditLog({ action: suspended ? 'DOMAIN_SUSPENDED' : 'DOMAIN_UNSUSPENDED', actorId, organizationId: domain.organizationId, resourceType: 'Domain', resourceId: domain.id, metadata: { reason } });
+  return updated;
+}
 
-  if (allVerified) {
-    await createAuditLog({ action: 'DOMAIN_VERIFIED', actorId: userId, organizationId, resourceType: 'Domain', resourceId: domainId });
+/** Re-applies plan limits (mailbox count, quotas, send limits) to every provisioned domain of an organization. */
+export async function applyPlanLimits(organizationId: string): Promise<{ updated: number; failed: string[] }> {
+  const state = await getServiceState(organizationId);
+  if (!state.entitlements) return { updated: 0, failed: [] };
+  const limits = domainLimitsFor(state.entitlements, env.MAILCOW_DOMAIN_ALIAS_LIMIT);
+  const domains = await prisma.domain.findMany({ where: { organizationId, providerDomainId: { not: null } } });
+  const provider = getEmailProvider();
+  const failed: string[] = [];
+  let updated = 0;
+  for (const d of domains) {
+    try {
+      await runJob({ organizationId, type: 'apply_plan', idempotencyKey: `domain:limits:${d.id}:${Date.now()}`, domainId: d.id, payload: { domain: d.name, limits } }, () => provider.updateDomainLimits(d.name, limits));
+      updated++;
+    } catch {
+      failed.push(d.name);
+    }
   }
-
-  return toPublicDomain(updated as unknown as Parameters<typeof toPublicDomain>[0]);
+  return { updated, failed };
 }
 
-export async function getDnsRecords(domainId: string, organizationId: string): Promise<unknown[]> {
-  const domain = await prisma.domain.findFirst({ where: { id: domainId, organizationId } });
-  if (!domain) throw notFound('Domain not found.');
-  return prisma.dnsRecord.findMany({ where: { domainId } });
-}
+// Background retries for domain provisioning (no secrets needed).
+registerRetryHandler('create_domain', async (job: ProvisioningJob) => {
+  if (job.domainId) {
+    await prisma.domain.updateMany({ where: { id: job.domainId, status: 'error' }, data: { status: 'pending' } });
+    await provisionDomain(job.domainId);
+  }
+});
+registerRetryHandler('apply_plan', async (job: ProvisioningJob) => {
+  await applyPlanLimits(job.organizationId);
+  await prisma.provisioningJob.update({ where: { id: job.id }, data: { status: 'completed' } });
+});

@@ -2,7 +2,7 @@
   "name": "aora-server",
   "version": "1.0.0",
   "private": true,
-  "description": "Aora Business Email - production backend abstraction layer",
+  "description": "Aora Mail API \u2014 customer, billing and Mailcow provisioning backend",
   "main": "dist/main.js",
   "scripts": {
     "dev": "ts-node-dev --respawn --transpile-only src/main.ts",
@@ -14,8 +14,11 @@
     "prisma:seed": "ts-node prisma/seed.ts",
     "lint": "eslint src --ext .ts",
     "test": "jest --runInBand",
-    "test:unit": "jest --testPathPattern=unit --runInBand",
-    "test:integration": "jest --testPathPattern=integration --runInBand"
+    "test:unit": "jest --testPathPattern=tests/unit --runInBand",
+    "test:integration": "jest --testPathPattern=tests/integration --runInBand",
+    "admin:grant": "node dist/scripts/grant-admin.js",
+    "diagnose:outbound-ip": "node dist/scripts/outbound-ip.js",
+    "db:migrate:mailcow": "prisma db execute --file prisma/sql/20261209_mailcow_integration.sql --schema prisma/schema.prisma"
   },
   "dependencies": {
     "@prisma/client": "^5.22.0",
@@ -30,12 +33,14 @@
     "helmet": "^8.0.0",
     "ioredis": "^5.4.1",
     "jsonwebtoken": "^9.0.2",
+    "nodemailer": "^6.10.1",
     "pino": "^9.6.0",
     "pino-http": "^10.3.0",
-    "uuid": "^11.0.5",
-    "zod": "^3.23.8",
+    "prisma": "^5.22.0",
     "swagger-ui-express": "^5.0.1",
-    "yamljs": "^0.3.0"
+    "uuid": "^11.0.5",
+    "yamljs": "^0.3.0",
+    "zod": "^3.23.8"
   },
   "devDependencies": {
     "@types/bcrypt": "^5.0.2",
@@ -45,11 +50,13 @@
     "@types/jest": "^29.5.14",
     "@types/jsonwebtoken": "^9.0.7",
     "@types/node": "^20.17.0",
+    "@types/nodemailer": "^6.4.24",
+    "@types/supertest": "^6.0.3",
     "@types/swagger-ui-express": "^4.1.7",
     "@types/uuid": "^10.0.0",
     "@types/yamljs": "^0.2.34",
     "jest": "^29.7.0",
-    "prisma": "^5.22.0",
+    "supertest": "^7.3.2",
     "ts-jest": "^29.2.5",
     "ts-node": "^10.9.2",
     "ts-node-dev": "^2.0.0",

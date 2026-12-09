@@ -1,3 +1,24 @@
+# Aora Mail
+
+> **Current state (December 2026).** Mail is hosted on Aora's own Mailcow server
+> (`mail.joinaoramail.com`, OVHcloud VPS). MXroute is no longer used. The site runs on
+> Vercel at `https://joinaoramail.com`; the API runs on the VPS. See `DEPLOYMENT.md` for
+> deployment, DNS and rollback, and `server/README.md` for the provisioning model.
+> The build specification below is kept for history; where it says MXroute, read Mailcow.
+
+## Webmail
+
+Customers read mail in SOGo (`https://mail.joinaoramail.com/SOGo`, linked from each
+mailbox page) or any IMAP/SMTP client. A custom Aora inbox was **not** built: doing it
+securely requires an IMAP/SMTP session service that holds the user's mailbox credentials
+only in memory per session (or Dovecot master-user/OAuth2 auth), MIME parsing with HTML
+sanitisation, attachment streaming with size limits, and per-mailbox rate limiting. None of
+that should be built on stored mailbox passwords, which this application deliberately never
+keeps. SOGo already provides inbox, sent, drafts, trash, spam, folders, search, attachments,
+replies and forwarding over the same server.
+
+---
+
 # BUSINESS EMAIL STARTUP — AI AGENT BUILD PACK
 
 This directory contains two separate build specifications:

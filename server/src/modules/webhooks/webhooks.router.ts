@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { prisma } from '../../lib/prisma';
 import { verifyWebhook } from '../payments/bachs.service';
 import { createAuditLog } from '../audit/audit.service';
+import { onSubscriptionActivated } from '../subscriptions/lifecycle.service';
 
 export const webhooksRouter = Router();
 
@@ -30,12 +31,20 @@ webhooksRouter.post('/bachs', async (req: Request, res: Response, next: NextFunc
         const planId = (payment.metadata as Record<string, unknown> | null)?.planId as string | undefined;
         const plan = planId ? await prisma.plan.findUnique({ where: { id: planId } }) : null;
         if (plan) {
-          const now = new Date(); const end = new Date(now); end.setFullYear(end.getFullYear() + 1);
+          const now = new Date();
           const existing = await prisma.subscription.findFirst({ where: { organizationId: payment.organizationId }, orderBy: { createdAt: 'desc' } });
-          const subscription = existing ? await prisma.subscription.update({ where: { id: existing.id }, data: { planId: plan.id, status: 'active', currentPeriodStart: now, currentPeriodEnd: end, cancelledAt: null } }) : await prisma.subscription.create({ data: { organizationId: payment.organizationId, planId: plan.id, status: 'active', currentPeriodStart: now, currentPeriodEnd: end } });
+          // Early renewal of a running plan extends from its end date, not from today.
+          const stillRunning = existing && ['active', 'trialing', 'past_due'].includes(existing.status) && existing.currentPeriodEnd && existing.currentPeriodEnd > now;
+          const start = stillRunning ? existing!.currentPeriodEnd! : now;
+          const end = new Date(start); end.setFullYear(end.getFullYear() + 1);
+          const renewal = { planId: plan.id, status: 'active' as const, currentPeriodStart: start, currentPeriodEnd: end, cancelledAt: null, gracePeriodEndsAt: null, suspendedAt: null, retentionEndsAt: null, retentionProcessedAt: null };
+          const subscription = existing ? await prisma.subscription.update({ where: { id: existing.id }, data: renewal }) : await prisma.subscription.create({ data: { organizationId: payment.organizationId, ...renewal } });
           const count = await prisma.invoice.count({ where: { organizationId: payment.organizationId } });
           await prisma.invoice.create({ data: { organizationId: payment.organizationId, subscriptionId: subscription.id, number: `INV-${now.getFullYear()}-${String(count + 1).padStart(4, '0')}`, amount: payment.amount, currency: payment.currency, status: 'paid', description: `${plan.name} plan — annual`, paidAt: now } });
           await createAuditLog({ action: 'PAYMENT_COMPLETED', organizationId: payment.organizationId, metadata: { reference, planId, currency: payment.currency } });
+          // Activation is driven only by this verified webhook, never by the browser's redirect.
+          // It runs in the background (errors are recorded as retryable jobs) so the webhook answers promptly.
+          void onSubscriptionActivated(payment.organizationId);
         }
       }
     } else if ((event.type === 'collection.failed' || event.type === 'collection.underpaid') && payment) {

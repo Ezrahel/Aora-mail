@@ -46,3 +46,8 @@ next-env.d.ts
 # Misc
 .vercel/
 .netlify/
+
+# Deployment secrets
+.env.production
+deploy/vps/.env.production
+!.env.production.example

@@ -15,6 +15,7 @@ import type {
   OnboardingStep,
   RegisterInput,
   Subscription,
+  UpdateMailboxInput,
 } from "@/types";
 import { USE_MOCK_API, API_BASE_URL } from "@/lib/constants/site";
 import { ApiClientError } from "@/lib/api/errors";
@@ -110,10 +111,10 @@ export const api = {
           body: JSON.stringify(input),
         }),
 
-  removeDomain: (domainId: string) =>
+  removeDomain: (domainId: string, confirm: string) =>
     USE_MOCK_API
       ? mockApi.removeDomain(domainId)
-      : http<{ success: true }>(`/domains/${domainId}`, { method: "DELETE" }),
+      : http<{ success: true }>(`/domains/${encodeURIComponent(domainId)}`, { method: "DELETE", body: JSON.stringify({ confirm }) }),
 
   getDnsRecords: (domainId: string) =>
     USE_MOCK_API
@@ -146,24 +147,33 @@ export const api = {
           body: JSON.stringify(input),
         }),
 
-  deleteMailbox: (id: string) =>
+  deleteMailbox: (id: string, confirm: string) =>
     USE_MOCK_API
       ? mockApi.deleteMailbox(id)
-      : http<{ success: true }>(`/mailboxes/${id}`, { method: "DELETE" }),
+      : http<{ success: true }>(`/mailboxes/${encodeURIComponent(id)}`, { method: "DELETE", body: JSON.stringify({ confirm }) }),
 
-  resetMailboxPassword: (id: string) =>
+  /** Without a password the server generates one and returns it once. */
+  resetMailboxPassword: (id: string, password?: string) =>
     USE_MOCK_API
       ? mockApi.resetMailboxPassword(id)
-      : http<{ temporaryPassword: string }>(`/mailboxes/${id}/reset-password`, {
+      : http<{ temporaryPassword?: string }>(`/mailboxes/${encodeURIComponent(id)}/reset-password`, {
           method: "POST",
+          body: JSON.stringify(password ? { password } : {}),
         }),
+
+  retryMailbox: (id: string, password: string) =>
+    http<Mailbox>(`/mailboxes/${encodeURIComponent(id)}/retry`, { method: "POST", body: JSON.stringify({ password }) }),
+  updateMailbox: (id: string, input: UpdateMailboxInput) =>
+    http<Mailbox>(`/mailboxes/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(input) }),
+  refreshMailboxUsage: (id: string) =>
+    http<Mailbox>(`/mailboxes/${encodeURIComponent(id)}/refresh-usage`, { method: "POST" }),
 
   suspendMailbox: (id: string) => http<Mailbox>(`/mailboxes/${id}/suspend`, { method: "POST" }),
   unsuspendMailbox: (id: string) => http<Mailbox>(`/mailboxes/${id}/unsuspend`, { method: "POST" }),
-  updateMailboxQuota: (id: string, quotaBytes: number) => http<Mailbox>(`/mailboxes/${id}`, { method: "PATCH", body: JSON.stringify({ quotaBytes }) }),
 
   listForwarders: (domainId?: string) => http<Forwarder[]>(`/forwarders${domainId ? `?domainId=${encodeURIComponent(domainId)}` : ""}`),
-  createForwarder: (input: { domainId: string; source: string; destination: string }) => http<Forwarder>("/forwarders", { method: "POST", body: JSON.stringify(input) }),
+  createForwarder: (input: { domainId: string; source: string; destinations: string[]; keepCopy?: boolean }) => http<Forwarder>("/forwarders", { method: "POST", body: JSON.stringify(input) }),
+  updateForwarder: (id: string, destinations: string[]) => http<Forwarder>(`/forwarders/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ destinations }) }),
   deleteForwarder: (id: string) => http<{ success: true }>(`/forwarders/${id}`, { method: "DELETE" }),
 
   createSupportTicket: (input: { subject: string; message: string }) => http<{ id: string }>("/support", { method: "POST", body: JSON.stringify(input) }),

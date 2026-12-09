@@ -75,6 +75,11 @@ export interface Domain {
   organizationId: string;
   createdAt: string;
   verifiedAt?: string;
+  ownershipVerified?: boolean;
+  provisioned?: boolean;
+  nextStep?: "verify_ownership" | "choose_plan" | "provisioning" | "configure_dns" | "active" | "suspended" | "error";
+  lastDnsCheckAt?: string;
+  problem?: string;
 }
 
 export interface DnsRecord {
@@ -87,6 +92,10 @@ export interface DnsRecord {
   status: DnsRecordStatus;
   purpose: string;
   explanation: string;
+  required?: boolean;
+  /** What public DNS returned at the last check, or why it failed. */
+  observed?: string;
+  lastCheckedAt?: string;
 }
 
 export interface Mailbox {
@@ -99,6 +108,13 @@ export interface Mailbox {
   usedBytes: number;
   status: MailboxStatus;
   createdAt: string;
+  displayName?: string;
+  suspensionReason?: "customer" | "billing" | "admin";
+  sendLimitPerHour?: number | null;
+  maxSendLimitPerHour?: number | null;
+  maxQuotaBytes?: number | null;
+  lastUsageSyncAt?: string;
+  problem?: string;
 }
 
 export interface MailboxConnectionDetails {
@@ -113,6 +129,9 @@ export interface MailboxConnectionDetails {
     port: number;
     encryption: string;
   };
+  pop3?: { host: string; port: number; encryption: string };
+  smtpAlternatives?: { port: number; encryption: string }[];
+  authentication?: string;
   username: string;
 }
 
@@ -141,7 +160,10 @@ export interface Forwarder {
   id: string;
   domainId: string;
   source: string;
+  address?: string;
   destination: string;
+  destinations?: string[];
+  kind?: "alias" | "forward";
   createdAt: string;
 }
 
@@ -209,5 +231,11 @@ export interface CreateMailboxInput {
   localPart: string;
   domainId: string;
   password: string;
-  quotaBytes: number;
+  displayName?: string;
+}
+
+export interface UpdateMailboxInput {
+  displayName?: string;
+  quotaBytes?: number;
+  sendLimitPerHour?: number;
 }

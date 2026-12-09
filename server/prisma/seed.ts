@@ -9,6 +9,7 @@ async function main(): Promise<void> {
       id: 'plan_starter',
       name: 'Starter',
       slug: 'starter',
+      sendLimitPerHour: 100,
       description: 'For solo founders and small teams getting started.',
       annualPrice: 800000, // ₦8,000 in kobo
       monthlyPrice: 120000, // ₦1,200
@@ -23,6 +24,7 @@ async function main(): Promise<void> {
       id: 'plan_business',
       name: 'Business',
       slug: 'business',
+      sendLimitPerHour: 200,
       description: 'For growing businesses that need more mailboxes.',
       annualPrice: 2000000, // ₦20,000 in kobo
       monthlyPrice: 280000, // ₦2,800
@@ -37,6 +39,7 @@ async function main(): Promise<void> {
       id: 'plan_pro',
       name: 'Pro',
       slug: 'pro',
+      sendLimitPerHour: 300,
       description: 'For established businesses with larger teams.',
       annualPrice: 3000000, // ₦30,000 in kobo
       monthlyPrice: 420000, // ₦4,200
@@ -61,6 +64,13 @@ async function main(): Promise<void> {
   // This account exists only in databases that have deliberately been seeded.
   // It gives local developers a complete dashboard state without weakening the
   // registration flow or placing a predictable account in a production DB.
+  // The demo organization's domain and mailboxes exist only in this database,
+  // not on the mail server. Never create them in production.
+  if (process.env.NODE_ENV === 'production') {
+    console.log('Seeded plans. Skipping demo data in production.');
+    return;
+  }
+
   const demoPasswordHash = await bcrypt.hash('AoraDemo!2026', 12);
   const demoUser = await prisma.user.upsert({
     where: { email: 'demo@aora.test' },

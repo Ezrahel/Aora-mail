@@ -1,0 +1,56 @@
+# Aora API on the OVHcloud VPS, alongside (not inside) Mailcow.
+#
+#   Mailcow project:  /opt/mailcow-dockerized   (untouched except the documented override + nginx site)
+#   This project:     /opt/aora/deploy/vps        (separate compose project "aora")
+#
+# Network design
+#   aora-ingress (172.31.250.0/24, created once by hand, see DEPLOYMENT.md) is
+#   shared ONLY by this API container and Mailcow's nginx container:
+#     - nginx-mailcow  172.31.250.2  → serves https://api.joinaoramail.com and proxies to the API
+#     - aora api       172.31.250.10 → calls the Mailcow API through nginx on this network
+#   The API is NOT attached to Mailcow's internal network, so it cannot reach
+#   MariaDB, Redis, Dovecot or any other Mailcow service. Nothing is published
+#   on the host: no new public ports, no conflict with 25/80/443/465/587/993.
+#
+#   Because the API reaches Mailcow over aora-ingress, Mailcow sees API calls
+#   coming from 172.31.250.10 — that is the address to allow for the API key.
+
+name: aora
+
+services:
+  api:
+    image: aora-api:${AORA_API_TAG:-latest}
+    build:
+      context: ../../server
+    env_file: .env.production
+    environment:
+      NODE_ENV: production
+      PORT: "4000"
+      DEPLOYMENT_PLATFORM: ovh-vps
+      # Vercel rewrite proxy + Mailcow nginx
+      TRUST_PROXY_HOPS: "2"
+    restart: unless-stopped
+    networks:
+      aora-ingress:
+        ipv4_address: 172.31.250.10
+    # Resolve the Mailcow hostname to nginx on the private network for API
+    # calls, so TLS still validates against mail.joinaoramail.com.
+    extra_hosts:
+      - "mail.joinaoramail.com:172.31.250.2"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+networks:
+  aora-ingress:
+    external: true

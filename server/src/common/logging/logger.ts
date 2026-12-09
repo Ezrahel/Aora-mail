@@ -18,7 +18,12 @@ export const logger = pino({
   transport,
   base: { service: 'aora-server' },
   redact: {
-    paths: ['req.headers.authorization', 'req.headers.cookie', 'password', 'passwordHash', 'apiKey', 'PAYSTACK_SECRET_KEY', 'MXROUTE_API_KEY'],
+    paths: [
+      'req.headers.authorization', 'req.headers.cookie', 'req.headers["x-api-key"]', 'req.headers["x-csrf-token"]', 'res.headers["set-cookie"]',
+      'password', 'password2', 'passwordHash', 'newPassword', 'temporaryPassword', 'apiKey', 'token',
+      '*.password', '*.password2', '*.passwordHash', '*.temporaryPassword', '*.token', '*.resetToken', '*.emailVerifyToken',
+      'MAILCOW_API_KEY', 'TRANSACTIONAL_SMTP_PASSWORD', 'BACHS_API_KEY', 'BACHS_WEBHOOK_SECRET',
+    ],
     remove: true,
   },
 });

@@ -52,9 +52,19 @@ export const createMailboxSchema = z.object({
       "Use letters, numbers, dots, hyphens, or underscores",
     ),
   domainId: z.string().min(1, "Select a domain"),
-  password: z.string().min(10, "Password must be at least 10 characters"),
-  quotaBytes: z.number().positive("Select a storage quota"),
+  displayName: z.string().trim().max(100).optional(),
+  password: mailboxPassword(),
 });
+
+/** Mirrors the server's mailbox password rules; Mailcow's policy is checked too. */
+export function mailboxPassword() {
+  return z
+    .string()
+    .min(10, "Use at least 10 characters")
+    .max(128, "Password too long")
+    .regex(/[A-Za-z]/, "Include at least one letter")
+    .regex(/[0-9]/, "Include at least one number");
+}
 
 export const settingsProfileSchema = z.object({
   name: z.string().min(2, "Enter your full name"),

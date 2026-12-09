@@ -1,0 +1,19 @@
+# MERGE into /opt/mailcow-dockerized/docker-compose.override.yml
+# (create the file if it does not exist; keep any existing content).
+#
+# Attaches ONLY Mailcow's nginx container to the private aora-ingress network
+# with a fixed address. No other Mailcow container joins it, and no ports or
+# images change. Applying it recreates nginx-mailcow (a few seconds of
+# webmail/admin UI downtime; SMTP/IMAP delivery is unaffected).
+#
+# Mailcow updates (update.sh) preserve docker-compose.override.yml.
+
+services:
+  nginx-mailcow:
+    networks:
+      aora-ingress:
+        ipv4_address: 172.31.250.2
+
+networks:
+  aora-ingress:
+    external: true

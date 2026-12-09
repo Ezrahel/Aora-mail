@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { Globe2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -22,10 +23,20 @@ import {
 } from "@/lib/validation/schemas";
 import type { Domain } from "@/types";
 
+const NEXT_STEP_HINT: Record<string, string> = {
+  verify_ownership: "Ownership not verified yet",
+  choose_plan: "Choose a plan to activate email",
+  provisioning: "Setting up on the mail server",
+  configure_dns: "Email DNS records needed",
+  error: "Setup needs attention",
+  suspended: "Suspended",
+};
+
 export default function DomainsPage() {
   const queryClient = useQueryClient();
   const [addOpen, setAddOpen] = useState(false);
   const [selected, setSelected] = useState<Domain | null>(null);
+  const [toRemove, setToRemove] = useState<Domain | null>(null);
 
   const { data, isLoading, isError, refetch, isFetching } = useQuery({
     queryKey: ["domains"],
@@ -35,7 +46,7 @@ export default function DomainsPage() {
   const createMutation = useMutation({
     mutationFn: (values: DomainFormValues) => api.createDomain(values),
     onSuccess: async (res) => {
-      toast.success(res.message ?? "Domain added");
+      toast.success(res.message ?? "Domain added. Verify ownership next.");
       setAddOpen(false);
       setSelected(res.data);
       await queryClient.invalidateQueries({ queryKey: ["domains"] });
@@ -51,10 +62,11 @@ export default function DomainsPage() {
   });
 
   const removeMutation = useMutation({
-    mutationFn: (id: string) => api.removeDomain(id),
+    mutationFn: ({ id, confirm }: { id: string; confirm: string }) => api.removeDomain(id, confirm),
     onSuccess: async (res) => {
       toast.success(res.message ?? "Domain removed");
       setSelected(null);
+      setToRemove(null);
       await queryClient.invalidateQueries({ queryKey: ["domains"] });
       await queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     },
@@ -126,6 +138,7 @@ export default function DomainsPage() {
                   <p className="font-medium text-ink">{domain.name}</p>
                   <p className="mt-0.5 text-xs text-muted">
                     Added {formatDate(domain.createdAt)}
+                    {NEXT_STEP_HINT[domain.nextStep ?? ""] ? ` · ${NEXT_STEP_HINT[domain.nextStep ?? ""]}` : ""}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -135,21 +148,12 @@ export default function DomainsPage() {
                     variant="secondary"
                     onClick={() => setSelected(domain)}
                   >
-                    DNS instructions
+                    {domain.nextStep === "verify_ownership" ? "Verify ownership" : "DNS setup"}
                   </Button>
                   <Button
                     size="sm"
                     variant="ghost"
-                    loading={removeMutation.isPending}
-                    onClick={() => {
-                      if (
-                        window.confirm(
-                          `Remove ${domain.name}? Mailboxes on this domain will also be removed.`,
-                        )
-                      ) {
-                        removeMutation.mutate(domain.id);
-                      }
-                    }}
+                    onClick={() => setToRemove(domain)}
                   >
                     Remove
                   </Button>
@@ -187,6 +191,17 @@ export default function DomainsPage() {
           </div>
         </form>
       </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(toRemove)}
+        onClose={() => setToRemove(null)}
+        title={toRemove ? `Remove ${toRemove.name}?` : "Remove domain"}
+        description="The domain is removed from the mail server along with its aliases and forwarding. Delete its mailboxes first."
+        confirmText={toRemove?.name}
+        confirmLabel="Remove domain"
+        loading={removeMutation.isPending}
+        onConfirm={(typed) => toRemove && removeMutation.mutate({ id: toRemove.id, confirm: typed })}
+      />
 
       <Dialog
         open={Boolean(selected)}

@@ -3,6 +3,7 @@ import { registerSchema, loginSchema } from '../../common/validation/schemas';
 import * as authService from './auth.service';
 import { env } from '../../config/env';
 import { AppError } from '../../common/errors/app-error';
+import { logger } from '../../common/logging/logger';
 
 export const authRouter = Router();
 
@@ -27,7 +28,11 @@ authRouter.post('/register', async (req: Request, res: Response, next: NextFunct
       password: parsed.password,
     });
     setSessionCookie(res, result.token);
-    await authService.sendVerificationEmail(result.user.id);
+    // The account exists at this point; a mail delivery problem must not turn
+    // registration into an error the user would retry ("email already exists").
+    await authService.sendVerificationEmail(result.user.id).catch((err: unknown) => {
+      logger.error({ err: (err as Error).message, userId: result.user.id }, 'Verification email failed');
+    });
     res.status(201).json({ data: { user: result.user, organization: result.organization }, meta: { requestId: req.requestId } });
   } catch (err) { next(err); }
 });
@@ -42,7 +47,7 @@ authRouter.post('/login', async (req: Request, res: Response, next: NextFunction
 });
 
 authRouter.post('/logout', (_req: Request, res: Response) => {
-  res.clearCookie('aora_session', { path: '/' });
+  res.clearCookie('aora_session', { path: '/', domain: env.COOKIE_DOMAIN || undefined, httpOnly: true, secure: env.isProduction, sameSite: 'lax' });
   res.json({ data: { success: true }, meta: {} });
 });
 
@@ -55,7 +60,14 @@ authRouter.get('/session', async (req: Request, res: Response, next: NextFunctio
     }
     // Try verify
     const jwt = await import('jsonwebtoken');
-    const payload = jwt.default.verify(token, env.JWT_SECRET) as { userId: string; organizationId: string };
+    let payload: { userId: string; organizationId: string };
+    try {
+      payload = jwt.default.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] }) as { userId: string; organizationId: string };
+    } catch {
+      // An expired or tampered cookie simply means "signed out".
+      res.json({ data: null, meta: {} });
+      return;
+    }
     const { prisma } = await import('../../lib/prisma');
     const user = await prisma.user.findUnique({ where: { id: payload.userId } });
     const org = await prisma.organization.findUnique({ where: { id: payload.organizationId } });
@@ -63,7 +75,12 @@ authRouter.get('/session', async (req: Request, res: Response, next: NextFunctio
       res.json({ data: null, meta: {} });
       return;
     }
-    res.json({ data: { user: { id: user.id, name: user.name, email: user.email, emailVerified: user.emailVerified, createdAt: user.createdAt.toISOString() }, organization: { id: org.id, name: org.name, ownerId: org.ownerId } }, meta: {} });
+    const membership = await prisma.organizationMember.findUnique({ where: { organizationId_userId: { organizationId: org.id, userId: user.id } } });
+    if (!membership) {
+      res.json({ data: null, meta: {} });
+      return;
+    }
+    res.json({ data: { user: { id: user.id, name: user.name, email: user.email, emailVerified: user.emailVerified, createdAt: user.createdAt.toISOString() }, organization: { id: org.id, name: org.name, ownerId: org.ownerId }, role: membership.role }, meta: {} });
   } catch (err) { next(err); }
 });
 
