@@ -60,6 +60,17 @@ export const env = {
   BACHS_API_KEY: process.env.BACHS_API_KEY ?? '',
   BACHS_WEBHOOK_SECRET: process.env.BACHS_WEBHOOK_SECRET ?? '',
   BACHS_API_URL: process.env.BACHS_API_URL ?? '',
+  /**
+   * Naira per US dollar, used only when a customer chooses to pay in NGN.
+   * Prices are set in USD; leave empty to offer USD checkout only.
+   */
+  USD_NGN_RATE: Number(process.env.USD_NGN_RATE ?? '') || 0,
+  /**
+   * Public site Bachs sends customers back to after checkout. Bachs refuses
+   * localhost, so local development sets this to a public URL (for example
+   * the live site). Defaults to APP_URL.
+   */
+  PAYMENT_RETURN_URL: stripSlash(process.env.PAYMENT_RETURN_URL || APP_URL),
 
   // ── Mailcow (server-side only; never exposed to the browser) ──
   MAILCOW_API_URL: stripSlash(process.env.MAILCOW_API_URL ?? `https://${MAILCOW_HOST}/api/v1`),

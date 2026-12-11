@@ -4,6 +4,19 @@ import * as domainsService from './domains.service';
 import { authMiddleware, loadUserMiddleware, requireAuth, writesRequireManager } from '../../common/middleware/auth';
 import { createDomainSchema, idParamSchema } from '../../common/validation/schemas';
 import { recordKeyExplanation } from './dns-explanations';
+import { checkDomain } from './domain-availability';
+
+/** Public: the landing page and sign-up check names before an account exists. */
+export const domainCheckRouter = Router();
+
+domainCheckRouter.get('/', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { name } = z.object({ name: z.string().trim().min(1, 'Enter a domain').max(253) }).parse(req.query);
+    const result = await checkDomain(name);
+    res.set('Cache-Control', 'private, max-age=60');
+    res.json({ data: result, meta: { requestId: req.requestId } });
+  } catch (err) { next(err); }
+});
 
 export const domainsRouter = Router();
 domainsRouter.use(authMiddleware, loadUserMiddleware, requireAuth, writesRequireManager);

@@ -44,6 +44,15 @@ export const registerSchema = z.object({
   acceptTerms: z.boolean().refine(v => v === true, 'You must accept the terms'),
 });
 
+export const verifyCodeSchema = z.object({
+  email: emailSchema,
+  code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit code'),
+});
+
+export const resendCodeSchema = z.object({
+  email: emailSchema,
+});
+
 export const loginSchema = z.object({
   email: emailSchema,
   password: z.string().min(1, 'Password is required'),

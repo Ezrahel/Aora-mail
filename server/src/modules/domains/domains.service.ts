@@ -10,6 +10,7 @@ import { describeFailure, toCustomerError } from '../../providers/email/provider
 import { createAuditLog } from '../audit/audit.service';
 import { domainLimitsFor, getServiceState, canCreateDomain } from '../plans/plans.service';
 import { JobInProgressError, registerRetryHandler, runJob } from '../provisioning/provisioning.service';
+import { alternativeExtensions, checkExtension, splitDomain } from './domain-availability';
 import {
   type DnsResolver,
   type ExpectedRecord,
@@ -173,6 +174,13 @@ export async function createDomain(organizationId: string, userId: string, name:
   const normalized = normaliseDomain(name);
   if (!isValidDomain(normalized)) throw new AppError(422, 'VALIDATION_ERROR', 'Please enter a valid domain name.', { name: 'Invalid domain' });
   if (isReservedDomain(normalized)) throw new AppError(422, 'VALIDATION_ERROR', 'This domain cannot be used.', { name: 'Reserved domain' });
+  const { extension } = splitDomain(normalized);
+  const extensionVerdict = await checkExtension(extension);
+  if (extensionVerdict === 'invalid' || extensionVerdict === 'restricted') {
+    const alternatives = (await alternativeExtensions(extension, 4)).map((e) => `.${e}`).join(', ');
+    const reason = extensionVerdict === 'restricted' ? `.${extension} is reserved for official institutions and is not available.` : `.${extension} is not an available domain extension.`;
+    throw new AppError(422, 'DOMAIN_EXTENSION_UNAVAILABLE', `${reason} Try ${alternatives}.`, { name: 'Extension not available' });
+  }
 
   const existing = await prisma.domain.findUnique({ where: { name: normalized } });
   if (existing) {

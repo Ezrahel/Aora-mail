@@ -37,6 +37,11 @@ export default function LoginForm() {
       toast.success("Signed in");
       router.push(next);
     } catch (err) {
+      if (err instanceof ApiClientError && err.code === "EMAIL_NOT_VERIFIED") {
+        toast.message(err.message);
+        router.push(`/verify-email?${new URLSearchParams({ email: values.email, next })}`);
+        return;
+      }
       const message =
         err instanceof ApiClientError
           ? err.message

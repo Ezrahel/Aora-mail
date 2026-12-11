@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import { cleanDomain, previewDomain, rememberPendingDomain, setTypedDomain, useTypedDomain } from "@/lib/scene/address";
 import { firePulse } from "@/lib/scene/store";
+import { DomainAvailability, useDomainCheck } from "@/components/domains/domain-availability";
 import { cn } from "@/lib/formatting";
 
 const AUDIENCES = ["your business.", "your shop.", "your studio.", "your firm."];
@@ -42,6 +43,7 @@ export function Hero() {
   const typed = useTypedDomain();
   const [localPart, setLocalPart] = useState(LOCAL_PARTS[0]);
   const domain = previewDomain(typed);
+  const check = useDomainCheck(typed);
 
   function onType(value: string) {
     setTypedDomain(value);
@@ -93,6 +95,9 @@ export function Hero() {
                 Set up this address <ArrowRight className="size-4" />
               </button>
             </div>
+            {cleanDomain(typed).length >= 2 ? (
+              <DomainAvailability check={check} onPick={(d) => onType(d)} className="border-t border-border px-4 py-3" />
+            ) : null}
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border px-4 py-3">
               <p className="min-w-0 truncate font-mono text-[13px] text-ink" aria-live="polite">
                 <span className="text-accent">{localPart}</span><span className="text-muted-2">@</span>{domain}
@@ -115,7 +120,7 @@ export function Hero() {
 
           <div className="rise mt-5 flex flex-wrap items-center gap-x-6 gap-y-2 text-[13px] text-muted" style={{ "--i": 4 } as React.CSSProperties}>
             <Link href="/pricing" className="underline decoration-border-strong underline-offset-4 transition hover:text-ink">View plans</Link>
-            <span>Pay in Naira or US Dollars</span>
+            <span>From $0.70 a month · monthly, 6-month or yearly plans</span>
           </div>
         </div>
       </div>

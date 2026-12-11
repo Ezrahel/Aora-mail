@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import type { Role } from '@prisma/client';
 import { env } from '../../config/env';
-import { forbidden, unauthorized } from '../errors/app-error';
+import { AppError, forbidden, unauthorized } from '../errors/app-error';
 import { prisma } from '../../lib/prisma';
 
 export interface AuthPayload {
@@ -46,6 +46,9 @@ export async function loadUserMiddleware(req: Request, _res: Response, next: Nex
     if (!payload) return next(unauthorized());
     const user = await prisma.user.findUnique({ where: { id: payload.userId } });
     if (!user) return next(unauthorized());
+    // Sessions are only issued after the sign-up code is entered; this also
+    // closes sessions created before confirmation became mandatory.
+    if (!user.emailVerified) return next(new AppError(403, 'EMAIL_NOT_VERIFIED', 'Confirm your email address to continue.'));
     const membership = await prisma.organizationMember.findUnique({
       where: { organizationId_userId: { organizationId: payload.organizationId, userId: user.id } },
     });

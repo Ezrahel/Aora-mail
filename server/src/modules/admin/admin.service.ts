@@ -1,4 +1,5 @@
 import { prisma } from '../../lib/prisma';
+import { INTERVAL_MONTHS, isBillingInterval, priceForInterval } from '../payments/bachs.service';
 
 export async function getMetrics(): Promise<unknown> {
   const [
@@ -27,23 +28,29 @@ export async function getMetrics(): Promise<unknown> {
     prisma.subscription.count({ where: { status: 'cancelled' } }),
   ]);
 
-  const totalRevenueKobo = await prisma.invoice.aggregate({ where: { status: 'paid' }, _sum: { amount: true } });
-  const mrrKobo = await prisma.subscription.findMany({ where: { status: 'active' }, include: { plan: true } }).then((subs) => subs.reduce((sum, s) => sum + s.plan.annualPrice / 12, 0));
+  // Revenue in USD only: invoices paid in NGN (or before USD pricing) are not mixed in.
+  const totalRevenueCents = await prisma.invoice.aggregate({ where: { status: 'paid', currency: 'USD' }, _sum: { amount: true } });
+  const mrrCents = await prisma.subscription.findMany({ where: { status: 'active' }, include: { plan: true } }).then((subs) => subs.reduce((sum, s) => {
+    const interval = isBillingInterval(s.billingInterval) ? s.billingInterval : 'yearly';
+    const cents = priceForInterval(s.plan, interval);
+    return sum + (cents ? cents / INTERVAL_MONTHS[interval] : s.plan.annualPrice / 12);
+  }, 0));
 
   const storageUsed = Number(totalStorage._sum.usedBytes ?? 0);
   const verificationRate = domainCount ? Number(((verifiedDomains / domainCount) * 100).toFixed(1)) : 0;
   const payingRate = orgCount ? Number(((payingOrgs / orgCount) * 100).toFixed(1)) : 0;
   const orgsWithMailbox = await prisma.organization.count({ where: { mailboxes: { some: {} } } });
   const paymentToMailboxConversion = payingOrgs ? Number(((orgsWithMailbox / payingOrgs) * 100).toFixed(1)) : 0;
-  const avgRevenuePerOrg = orgCount ? Number((((totalRevenueKobo._sum.amount ?? 0) / 100 / orgCount).toFixed(2))) : 0;
+  const avgRevenuePerOrg = orgCount ? Number((((totalRevenueCents._sum.amount ?? 0) / 100 / orgCount).toFixed(2))) : 0;
 
   return {
     registeredOrganizations: orgCount,
     payingOrganizations: payingOrgs,
-    mrrKobo: Math.round(mrrKobo),
-    mrrNgn: Math.round(mrrKobo / 100),
-    arrNgn: Math.round((mrrKobo * 12) / 100),
-    totalRevenueNgn: (totalRevenueKobo._sum.amount ?? 0) / 100,
+    currency: 'USD',
+    mrrCents: Math.round(mrrCents),
+    mrrUsd: Number((mrrCents / 100).toFixed(2)),
+    arrUsd: Number(((mrrCents * 12) / 100).toFixed(2)),
+    totalRevenueUsd: (totalRevenueCents._sum.amount ?? 0) / 100,
     averageRevenuePerOrganization: avgRevenuePerOrg,
     mailboxCount,
     domainCount,

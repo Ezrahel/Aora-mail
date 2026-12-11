@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import * as subsService from './subscriptions.service';
 import { authMiddleware, loadUserMiddleware, requireAuth } from '../../common/middleware/auth';
 import { paginationSchema } from '../../common/validation/schemas';
+import { isSupportedCurrency } from '../payments/bachs.service';
 
 export const subscriptionsRouter = Router();
 subscriptionsRouter.use(authMiddleware, loadUserMiddleware, requireAuth);
@@ -28,9 +29,10 @@ subscriptionsRouter.post('/', async (req: Request, res: Response, next: NextFunc
 
 subscriptionsRouter.post('/checkout', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { planId, currency = 'NGN' } = req.body as { planId: string; currency?: 'NGN' | 'USD' };
-    if (!planId || (currency !== 'NGN' && currency !== 'USD')) { res.status(422).json({ error: { code: 'VALIDATION_ERROR', message: 'A plan and NGN or USD currency are required.' } }); return; }
-    const result = await subsService.initiateBachsCheckout(req.organizationId!, req.user!.id, planId, currency);
+    const { planId, currency = 'USD', interval: rawInterval } = req.body as { planId?: string; currency?: unknown; interval?: unknown };
+    const interval = subsService.parseBillingInterval(rawInterval);
+    if (!planId || !isSupportedCurrency(currency) || !interval) { res.status(422).json({ error: { code: 'VALIDATION_ERROR', message: 'Choose a plan, a USD or NGN currency, and monthly, 6-month or yearly billing.' } }); return; }
+    const result = await subsService.initiateBachsCheckout(req.organizationId!, req.user!.id, planId, currency, interval);
     res.json({ data: result, meta: {} });
   } catch (err) { next(err); }
 });
@@ -54,15 +56,7 @@ invoicesRouter.get('/', async (req: Request, res: Response, next: NextFunction) 
     if (!wantsPagination) {
       // For billing/invoices list expected by frontend: return array
       const invoices = await prisma.invoice.findMany({ where: { organizationId: req.organizationId! }, orderBy: { createdAt: 'desc' } });
-      const mapped = invoices.map((inv) => ({
-        id: inv.id,
-        number: inv.number,
-        amountNgn: inv.amount / 100,
-        status: inv.status === 'paid' ? 'paid' : inv.status === 'pending' ? 'pending' : 'failed',
-        issuedAt: inv.createdAt.toISOString(),
-        paidAt: inv.paidAt?.toISOString(),
-        description: inv.description ?? '',
-      }));
+      const mapped = invoices.map(subsService.toPublicInvoice);
       res.json({ data: mapped, meta: {} });
       return;
     }

@@ -9,8 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api/client";
 import { ApiClientError } from "@/lib/api/errors";
-import { useAuth } from "@/lib/auth/auth-context";
-import { getPlanBySlug } from "@/lib/constants/plans";
+import { isBillingInterval } from "@/lib/constants/plans";
 import {
   registerSchema,
   type RegisterFormValues,
@@ -19,8 +18,8 @@ import {
 export default function RegisterForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { setSession } = useAuth();
   const planSlug = searchParams.get("plan");
+  const interval = searchParams.get("interval");
 
   const {
     register,
@@ -48,14 +47,21 @@ export default function RegisterForm() {
         password: values.password,
         acceptTerms: values.acceptTerms,
       });
-      setSession(res.data);
-
       // A selected public-plan link is intentionally not activated until the
-      // customer completes a verified checkout during onboarding.
+      // customer completes a verified checkout during onboarding; the chosen
+      // billing period is remembered for that step.
       void planSlug;
+      try {
+        if (isBillingInterval(interval)) sessionStorage.setItem("aora.pendingInterval", interval);
+      } catch {
+        // Storage can be blocked; onboarding then defaults to yearly.
+      }
 
-      toast.success("Account created");
-      router.push("/onboarding");
+      if (res.data.codeSent) toast.success(res.message ?? `We sent a 6-digit code to ${res.data.email}`);
+      else toast.warning(res.message ?? "Account created. Request a confirmation code on the next page.");
+      const params = new URLSearchParams({ email: res.data.email, next: "/onboarding" });
+      if (res.data.retryAfterSeconds) params.set("wait", String(res.data.retryAfterSeconds));
+      router.push(`/verify-email?${params.toString()}`);
     } catch (err) {
       if (err instanceof ApiClientError) {
         if (err.fieldErrors) {
@@ -74,7 +80,7 @@ export default function RegisterForm() {
     <>
       <h1 className="text-xl font-semibold text-ink">Create your account</h1>
       <p className="mt-1 text-sm text-muted">
-        Set up professional email for your business.
+        Set up professional email for your business. We&apos;ll email you a code to confirm your address.
       </p>
       <form
         onSubmit={handleSubmit(onSubmit)}

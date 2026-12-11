@@ -6,7 +6,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { api } from "@/lib/api/client";
-import { formatDate, formatNaira } from "@/lib/formatting";
+import { formatDate, formatMoney } from "@/lib/formatting";
 import { Receipt } from "lucide-react";
 import Link from "next/link";
 
@@ -69,7 +69,7 @@ export default function BillingPage() {
                   </td>
                   <td className="px-4 py-3 text-muted">{inv.description}</td>
                   <td className="px-4 py-3 font-medium text-ink">
-                    {formatNaira(inv.amountNgn)}
+                    {formatMoney(inv.amount, inv.currency)}
                   </td>
                   <td className="px-4 py-3 text-muted">
                     {formatDate(inv.issuedAt)}
@@ -102,7 +102,7 @@ export default function BillingPage() {
                 </div>
                 <p className="text-sm text-muted">{inv.description}</p>
                 <p className="text-sm font-medium text-ink">
-                  {formatNaira(inv.amountNgn)} · {formatDate(inv.issuedAt)}
+                  {formatMoney(inv.amount, inv.currency)} · {formatDate(inv.issuedAt)}
                 </p>
               </li>
             ))}

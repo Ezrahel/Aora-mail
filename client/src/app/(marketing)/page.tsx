@@ -6,19 +6,19 @@ import { Hero } from "@/components/landing/hero";
 import { Journey } from "@/components/landing/journey";
 import { Reveal } from "@/components/landing/reveal";
 import { ZoneEditor } from "@/components/landing/zone-editor";
-import { PricingCard } from "@/components/marketing/pricing-card";
+import { PricingPlans } from "@/components/marketing/pricing-plans";
 import { buttonClasses } from "@/components/ui/button";
 import { PLANS } from "@/lib/constants/plans";
 import { SITE } from "@/lib/constants/site";
-import { formatNaira } from "@/lib/formatting";
+import { formatUsd } from "@/lib/formatting";
 import { publicPage } from "@/lib/seo/metadata";
 
-const startingPrice = formatNaira(Math.min(...PLANS.map((plan) => plan.priceYearlyNgn)));
+const startingPrice = formatUsd(Math.min(...PLANS.map((plan) => plan.priceMonthlyUsd ?? plan.priceYearlyUsd / 12)));
 
 export const metadata: Metadata = publicPage({
   title: `${SITE.name} | Professional Business Email for Nigerian Businesses`,
   absoluteTitle: true,
-  description: `Professional email on your own domain, with guided DNS setup and simple mailbox management. Plans from ${startingPrice} a year, priced in Naira.`,
+  description: `Professional email on your own domain, with guided DNS setup and simple mailbox management. Plans from ${startingPrice} a month, billed monthly, every 6 months or yearly.`,
   path: "/",
   sharedCard: true,
 });
@@ -34,14 +34,12 @@ export default function HomePage() {
       <div className="mx-auto max-w-[1240px] px-5 sm:px-8">
         <Reveal className="flex flex-col justify-between gap-6 sm:flex-row sm:items-end">
           <div>
-            <p className="eyebrow">Clear plans, priced yearly</p>
+            <p className="eyebrow">Clear plans, monthly to yearly</p>
             <h2 className="text-title mt-5 text-ink">Pick the room your team needs.</h2>
           </div>
           <Link href="/pricing" className="inline-flex items-center gap-2 text-sm font-medium text-ink transition hover:text-accent">Compare all plans <ArrowRight className="size-4" /></Link>
         </Reveal>
-        <div className="mt-12 grid gap-4 md:grid-cols-3">
-          {PLANS.map((plan, index) => <Reveal key={plan.id} delay={index * 0.07}><PricingCard plan={plan} /></Reveal>)}
-        </div>
+        <PricingPlans plans={PLANS} />
       </div>
     </section>
 

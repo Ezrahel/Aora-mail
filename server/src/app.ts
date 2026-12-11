@@ -9,17 +9,18 @@ import { logger } from './common/logging/logger';
 import { requestIdMiddleware } from './common/middleware/request-id';
 import { csrfProtection } from './common/middleware/csrf';
 import { errorHandler } from './common/middleware/error-handler';
-import { generalLimiter, loginLimiter, registerLimiter, passwordResetLimiter, domainVerifyLimiter, mailboxCreateLimiter, paymentLimiter } from './common/middleware/rate-limit';
+import { generalLimiter, loginLimiter, registerLimiter, passwordResetLimiter, verifyCodeLimiter, resendCodeLimiter, domainCheckLimiter, domainVerifyLimiter, mailboxCreateLimiter, paymentLimiter } from './common/middleware/rate-limit';
 import { authMiddleware, loadUserMiddleware, requireAuth, requireOrgRole } from './common/middleware/auth';
 
 import { authRouter } from './modules/auth/auth.router';
 import { plansRouter } from './modules/plans/plans.router';
 import { organizationsRouter } from './modules/organizations/organizations.router';
-import { domainsRouter } from './modules/domains/domains.router';
+import { domainCheckRouter, domainsRouter } from './modules/domains/domains.router';
 import { mailboxesRouter } from './modules/mailboxes/mailboxes.router';
 import { forwardersRouter } from './modules/forwarders/forwarders.router';
 import { dnsRouter } from './modules/dns/dns.router';
 import { subscriptionsRouter, invoicesRouter } from './modules/subscriptions/subscriptions.router';
+import { toPublicSubscription } from './modules/subscriptions/subscriptions.service';
 import { paymentsRouter } from './modules/payments/payments.router';
 import { webhooksRouter } from './modules/webhooks/webhooks.router';
 import { usageRouter } from './modules/usage/usage.router';
@@ -113,6 +114,12 @@ export function createApp(): express.Express {
   app.use(`${v1Prefix}/auth/forgot-password`, passwordResetLimiter);
   app.use(`${apiPrefix}/auth/reset-password`, passwordResetLimiter);
   app.use(`${v1Prefix}/auth/reset-password`, passwordResetLimiter);
+  app.use(`${apiPrefix}/auth/verify-code`, verifyCodeLimiter);
+  app.use(`${v1Prefix}/auth/verify-code`, verifyCodeLimiter);
+  app.use(`${apiPrefix}/auth/resend-code`, resendCodeLimiter);
+  app.use(`${v1Prefix}/auth/resend-code`, resendCodeLimiter);
+  app.use(`${apiPrefix}/domain-check`, domainCheckLimiter);
+  app.use(`${v1Prefix}/domain-check`, domainCheckLimiter);
   // Domain verification
   app.use(`${apiPrefix}/domains`, (req, res, next) => {
     if (req.path.endsWith('/verify') && req.method === 'POST') return domainVerifyLimiter(req, res, next);
@@ -146,6 +153,7 @@ export function createApp(): express.Express {
   mount('/auth', authRouter);
   mount('/plans', plansRouter);
   mount('/organizations', organizationsRouter);
+  mount('/domain-check', domainCheckRouter);
   mount('/domains', domainsRouter);
   mount('/mailboxes', mailboxesRouter);
   mount('/forwarders', forwardersRouter);
@@ -185,18 +193,7 @@ export function createApp(): express.Express {
       }
       if (mailboxes.length === 0) items.push({ label: 'Mailbox', status: 'pending', detail: 'None created' });
       else items.push({ label: 'Mailbox', status: 'done', detail: mailboxes[0].email });
-      const subPublic = subscription ? {
-        gracePeriodEndsAt: subscription.gracePeriodEndsAt?.toISOString(),
-        suspendedAt: subscription.suspendedAt?.toISOString(),
-        id: subscription.id,
-        planId: subscription.planId,
-        planName: subscription.plan.name,
-        status: subscription.status,
-        priceYearlyNgn: subscription.plan.annualPrice / 100,
-        billingInterval: 'yearly' as const,
-        renewalDate: subscription.currentPeriodEnd?.toISOString() ?? new Date(Date.now() + 365 * 24*60*60*1000).toISOString(),
-        paymentStatus: subscription.status === 'active' ? 'paid' as const : 'pending' as const,
-      } : null;
+      const subPublic = subscription ? toPublicSubscription(subscription) : null;
       res.json({
         data: {
           account: { businessName: org?.name ?? '', subscription: subPublic, accountStatus: !subPublic ? 'setup_required' : subscription!.status === 'suspended' ? 'suspended' : 'active' },

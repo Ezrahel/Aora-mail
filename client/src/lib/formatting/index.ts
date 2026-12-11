@@ -5,9 +5,28 @@ const NGN_FORMATTER = new Intl.NumberFormat("en-NG", {
   maximumFractionDigits: 0,
 });
 
+const USD_FORMATTER = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
 /** Format amounts in Nigerian Naira, e.g. ₦15,000 */
 export function formatNaira(amount: number): string {
   return NGN_FORMATTER.format(amount);
+}
+
+/** Format US dollars, e.g. $5.99 */
+export function formatUsd(amount: number): string {
+  return USD_FORMATTER.format(amount);
+}
+
+/** Format an amount in its own currency; USD is the default billing currency. */
+export function formatMoney(amount: number, currency: string = "USD"): string {
+  if (currency === "USD") return formatUsd(amount);
+  if (currency === "NGN") return formatNaira(amount);
+  return new Intl.NumberFormat("en-US", { style: "currency", currency }).format(amount);
 }
 
 export function formatBytes(bytes: number): string {

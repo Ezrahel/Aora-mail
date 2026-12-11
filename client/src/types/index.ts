@@ -43,11 +43,24 @@ export interface ApiError {
   fieldErrors?: Record<string, string>;
 }
 
+export type BillingInterval = "monthly" | "semiannual" | "yearly";
+
+/** USD is the billing currency; NGN is offered only when the server has a rate. */
+export type Currency = "USD" | "NGN";
+
 export interface Plan {
   id: string;
   name: string;
   slug: "starter" | "business" | "pro";
-  priceYearlyNgn: number;
+  priceYearlyUsd: number;
+  priceMonthlyUsd: number | null;
+  /** Price for six months; null when not offered. */
+  priceSemiannualUsd: number | null;
+  /** Present only when NGN checkout is enabled. */
+  priceYearlyNgn?: number | null;
+  priceMonthlyNgn?: number | null;
+  priceSemiannualNgn?: number | null;
+  currencies?: Currency[];
   mailboxLimit: number;
   storageGbPerMailbox: number;
   features: string[];
@@ -140,8 +153,10 @@ export interface Subscription {
   planId: string;
   planName: string;
   status: SubscriptionStatus;
-  priceYearlyNgn: number;
-  billingInterval: "yearly";
+  /** List price for the current interval, in USD. */
+  priceUsd: number;
+  currency: "USD";
+  billingInterval: BillingInterval;
   renewalDate: string;
   paymentStatus: "paid" | "pending" | "failed";
 }
@@ -149,7 +164,9 @@ export interface Subscription {
 export interface Invoice {
   id: string;
   number: string;
-  amountNgn: number;
+  /** Major units of `currency`, e.g. 5.99. */
+  amount: number;
+  currency: string;
   status: "paid" | "pending" | "failed";
   issuedAt: string;
   paidAt?: string;
@@ -207,6 +224,36 @@ export interface OnboardingState {
 export interface AuthSession {
   user: User;
   organization: Organization;
+}
+
+/** Registration never signs in: the emailed 6-digit code does. */
+export interface RegisterResult {
+  verificationRequired: true;
+  email: string;
+  codeSent: boolean;
+  retryAfterSeconds: number;
+}
+
+export type DomainAvailabilityStatus =
+  | "available"
+  | "registered"
+  | "connected"
+  | "invalid"
+  | "invalid_extension"
+  | "restricted_extension"
+  | "reserved"
+  | "unknown";
+
+export interface DomainCheckResult {
+  domain: string;
+  registrableDomain: string;
+  extension: string;
+  status: DomainAvailabilityStatus;
+  /** True when the name can be added to Aora as a mail domain. */
+  canConnect: boolean;
+  message: string;
+  source?: "rdap" | "dns";
+  suggestions: Array<{ domain: string; status: "available" | "registered" | "unknown" }>;
 }
 
 export interface RegisterInput {

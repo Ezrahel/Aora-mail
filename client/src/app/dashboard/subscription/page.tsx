@@ -9,8 +9,10 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { PricingCard } from "@/components/marketing/pricing-card";
 import { api } from "@/lib/api/client";
 import { ApiClientError } from "@/lib/api/errors";
-import { PLANS } from "@/lib/constants/plans";
-import { formatDateLong, formatNaira } from "@/lib/formatting";
+import { CurrencyToggle, IntervalToggle } from "@/components/billing/interval-toggle";
+import { INTERVAL_NAME, INTERVAL_UNIT, bestSavings, planPrice } from "@/lib/constants/plans";
+import { formatDateLong, formatMoney } from "@/lib/formatting";
+import type { BillingInterval, Currency } from "@/types";
 
 export default function SubscriptionPage() {
   const { data, isLoading, isError, refetch } = useQuery({
@@ -22,11 +24,16 @@ export default function SubscriptionPage() {
     queryKey: ["plans"],
     queryFn: async () => (await api.listPlans()).data,
   });
-  const plans = plansQuery.data?.length ? plansQuery.data : PLANS;
-  const [currency, setCurrency] = useState<"NGN" | "USD">("NGN");
+  // Only plans the server knows can be bought; never fall back to built-in IDs.
+  const plans = plansQuery.data ?? [];
+  const currencies = plans[0]?.currencies ?? ["USD"];
+  const [currency, setCurrency] = useState<Currency>("USD");
+  const [interval, setBillingInterval] = useState<BillingInterval | null>(null);
+  // Default to the interval the customer is already on.
+  const shownInterval: BillingInterval = interval ?? data?.billingInterval ?? "yearly";
 
   const checkoutMutation = useMutation({
-    mutationFn: (planId: string) => api.createCheckout(planId, currency),
+    mutationFn: (planId: string) => api.createCheckout(planId, shownInterval, currency),
     onSuccess: (res) => {
       window.location.assign(res.data.checkoutUrl);
     },
@@ -36,6 +43,9 @@ export default function SubscriptionPage() {
       );
     },
   });
+
+  const isCurrent = (planId: string): boolean =>
+    data?.planId === planId && data.billingInterval === shownInterval && ["active", "trialing", "past_due"].includes(data.status);
 
   if (isLoading) {
     return (
@@ -64,7 +74,7 @@ export default function SubscriptionPage() {
           Subscription
         </h1>
         <p className="mt-1 text-sm text-muted">
-          Choose NGN or USD at checkout. Your service activates only after Bachs confirms payment.
+          Prices are in US dollars, billed monthly, every 6 months, or yearly. Your service activates as soon as Bachs confirms payment.
         </p>
       </div>
 
@@ -77,7 +87,7 @@ export default function SubscriptionPage() {
               </p>
               <p className="mt-1 text-xl font-semibold text-ink">{data.planName}</p>
               <p className="mt-1 text-sm text-muted">
-                {formatNaira(data.priceYearlyNgn)} / {data.billingInterval} · Renews{" "}
+                {formatMoney(data.priceUsd, data.currency)} / {INTERVAL_UNIT[data.billingInterval] ?? "year"} · Renews{" "}
                 {formatDateLong(data.renewalDate)}
               </p>
             </div>
@@ -97,22 +107,37 @@ export default function SubscriptionPage() {
       )}
 
       <section>
-        <h2 className="font-semibold text-ink">Upgrade or change plan</h2>
-        <div className="mt-3 flex gap-2" role="group" aria-label="Payment currency">
-          {(["NGN", "USD"] as const).map((value) => <Button key={value} size="sm" variant={currency === value ? "accent" : "secondary"} onClick={() => setCurrency(value)}>{value}</Button>)}
+        <h2 className="font-semibold text-ink">{data ? "Renew, upgrade or change plan" : "Choose a plan"}</h2>
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <IntervalToggle value={shownInterval} onChange={setBillingInterval} savings={bestSavings(plans)} />
+          <CurrencyToggle value={currency} onChange={setCurrency} currencies={currencies} />
         </div>
+        {currency !== "USD" ? (
+          <p className="mt-2 text-xs text-muted">Converted from the US dollar price at today&apos;s rate.</p>
+        ) : null}
+        {plansQuery.isLoading ? (
+          <Skeleton className="mt-6 h-64" />
+        ) : !plans.length ? (
+          <div className="mt-6">
+            <div className="rounded-md border border-warning/40 bg-warning/10 p-4 text-sm text-ink">
+            {plansQuery.isError ? "We couldn't load plans right now. Please refresh the page." : "No plans are available for purchase yet. Please contact support."}
+          </div>
+          </div>
+        ) : null}
         <div className="mt-6 grid gap-5 md:grid-cols-3">
           {plans.map((plan) => (
             <div key={plan.id} className="flex flex-col">
-              <PricingCard plan={plan} showCta={false} />
+              <PricingCard plan={plan} interval={shownInterval} currency={currency} showCta={false} />
               <Button
                 className="mt-3"
-                variant={data?.planId === plan.id ? "secondary" : "accent"}
-                disabled={data?.planId === plan.id || checkoutMutation.isPending}
-                loading={checkoutMutation.isPending}
+                variant={isCurrent(plan.id) ? "secondary" : "accent"}
+                disabled={checkoutMutation.isPending}
+                loading={checkoutMutation.isPending && checkoutMutation.variables === plan.id}
                 onClick={() => checkoutMutation.mutate(plan.id)}
               >
-                {data?.planId === plan.id ? "Current plan" : `Pay in ${currency}`}
+                {isCurrent(plan.id)
+                  ? `Renew ${INTERVAL_NAME[shownInterval].toLowerCase()} · ${formatMoney(planPrice(plan, shownInterval, currency), currency)}`
+                  : `Pay ${formatMoney(planPrice(plan, shownInterval, currency), currency)} / ${INTERVAL_UNIT[shownInterval]}`}
               </Button>
             </div>
           ))}

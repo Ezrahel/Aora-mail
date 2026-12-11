@@ -1,6 +1,8 @@
 import { prisma } from '../../lib/prisma';
 import { getRedis } from '../../lib/redis';
 import { logger } from '../../common/logging/logger';
+import { env } from '../../config/env';
+import { availableCurrencies, minorUnitsFor } from '../payments/bachs.service';
 
 export interface PlanEntitlements {
   maxMailboxes: number;
@@ -12,7 +14,7 @@ export interface PlanEntitlements {
   sendLimitPerHour: number;
 }
 
-const CACHE_KEY = 'plans:all';
+const CACHE_KEY = `plans:all:v3:${env.USD_NGN_RATE}`;
 const CACHE_TTL = 300; // 5 min
 
 export async function listPlans(): Promise<unknown[]> {
@@ -43,15 +45,26 @@ export async function getPlanBySlug(slug: string): Promise<unknown | null> {
   return plan ? toPublicPlan(plan) : null;
 }
 
-export function toPublicPlan(plan: { id: string; name: string; slug: string; annualPrice: number; monthlyPrice: number | null; maxMailboxes: number; mailboxQuotaGb: number; maxDomains: number; aliasesAllowed: boolean; forwardingAllowed: boolean; migrationIncluded: boolean; sendLimitPerHour?: number }): unknown {
+export function toPublicPlan(plan: { id: string; name: string; slug: string; description?: string | null; annualPrice: number; monthlyPrice: number | null; semiannualPrice?: number | null; maxMailboxes: number; mailboxQuotaGb: number; maxDomains: number; aliasesAllowed: boolean; forwardingAllowed: boolean; migrationIncluded: boolean; sendLimitPerHour?: number }): unknown {
+  const ngn = (cents: number | null): number | null => (cents && env.USD_NGN_RATE > 0 ? minorUnitsFor(cents, 'NGN') / 100 : null);
   return {
     id: plan.id,
     name: plan.name,
     slug: plan.slug,
-    priceYearlyNgn: plan.annualPrice / 100,
-    priceMonthlyNgn: plan.monthlyPrice ? plan.monthlyPrice / 100 : null,
+    description: plan.description ?? null,
+    currency: 'USD',
+    // Prices are stored in US cents.
+    priceYearlyUsd: plan.annualPrice / 100,
+    priceMonthlyUsd: plan.monthlyPrice ? plan.monthlyPrice / 100 : null,
+    priceSemiannualUsd: plan.semiannualPrice ? plan.semiannualPrice / 100 : null,
+    // Present only when NGN checkout is enabled (USD_NGN_RATE).
+    priceYearlyNgn: ngn(plan.annualPrice),
+    priceMonthlyNgn: ngn(plan.monthlyPrice),
+    priceSemiannualNgn: ngn(plan.semiannualPrice ?? null),
+    currencies: availableCurrencies(),
     annualPrice: plan.annualPrice,
     monthlyPrice: plan.monthlyPrice,
+    semiannualPrice: plan.semiannualPrice ?? null,
     maxMailboxes: plan.maxMailboxes,
     mailboxQuotaGb: plan.mailboxQuotaGb,
     maxDomains: plan.maxDomains,

@@ -1,6 +1,10 @@
 import type {
   ApiResponse,
   AuthSession,
+  BillingInterval,
+  Currency,
+  DomainCheckResult,
+  RegisterResult,
   CreateDomainInput,
   CreateMailboxInput,
   DashboardOverview,
@@ -20,6 +24,7 @@ import type {
 import { USE_MOCK_API, API_BASE_URL } from "@/lib/constants/site";
 import { ApiClientError } from "@/lib/api/errors";
 import { mockApi } from "@/lib/api/mock/adapter";
+import { PLANS } from "@/lib/constants/plans";
 
 async function http<T>(
   path: string,
@@ -59,10 +64,27 @@ async function http<T>(
 /** Typed API client. Uses mock adapters until the backend is available. */
 export const api = {
   register: (input: RegisterInput) =>
-    USE_MOCK_API ? mockApi.register(input) : http<AuthSession>("/auth/register", {
+    USE_MOCK_API ? mockApi.register(input) : http<RegisterResult>("/auth/register", {
       method: "POST",
       body: JSON.stringify(input),
     }),
+
+  /** Confirms the emailed 6-digit code and opens the session. */
+  verifyCode: (email: string, code: string) =>
+    USE_MOCK_API
+      ? mockApi.verifyCode(email, code)
+      : http<AuthSession>("/auth/verify-code", { method: "POST", body: JSON.stringify({ email, code }) }),
+
+  resendCode: (email: string) =>
+    USE_MOCK_API
+      ? mockApi.resendCode()
+      : http<{ sent: true; retryAfterSeconds: number }>("/auth/resend-code", { method: "POST", body: JSON.stringify({ email }) }),
+
+  /** Live availability and extension check; public, works before sign-in. */
+  checkDomain: (name: string, signal?: AbortSignal) =>
+    USE_MOCK_API
+      ? mockApi.checkDomain(name)
+      : http<DomainCheckResult>(`/domain-check?name=${encodeURIComponent(name)}`, { signal }),
 
   login: (input: LoginInput) =>
     USE_MOCK_API ? mockApi.login(input) : http<AuthSession>("/auth/login", {
@@ -183,10 +205,10 @@ export const api = {
       ? mockApi.getSubscription()
       : http<Subscription | null>("/subscription"),
 
-  createCheckout: (planId: string, currency: "NGN" | "USD") =>
-    http<{ checkoutUrl: string; reference: string; currency: "NGN" | "USD"; amount: string }>("/subscriptions/checkout", {
+  createCheckout: (planId: string, interval: BillingInterval, currency: Currency = "USD") =>
+    http<{ checkoutUrl: string; reference: string; currency: Currency; amount: string; interval: BillingInterval }>("/subscriptions/checkout", {
       method: "POST",
-      body: JSON.stringify({ planId, currency }),
+      body: JSON.stringify({ planId, currency, interval }),
     }),
 
   cancelSubscription: (id: string) => http<Subscription>(`/subscriptions/${id}/cancel`, { method: "POST" }),
@@ -217,6 +239,6 @@ export const api = {
 
   listPlans: () =>
     USE_MOCK_API
-      ? Promise.resolve({ data: [] as import("@/types").Plan[] })
+      ? Promise.resolve({ data: PLANS })
       : http<import("@/types").Plan[]>("/plans"),
 };

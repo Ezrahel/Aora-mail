@@ -61,6 +61,8 @@ services:
         NEXT_PUBLIC_SITE_URL: https://joinaoramail.com
         NEXT_PUBLIC_API_URL: /api
         NEXT_PUBLIC_WEBMAIL_URL: https://mail.joinaoramail.com/SOGo
+        # Where to buy an unregistered domain; {domain} is replaced. Empty = no link.
+        NEXT_PUBLIC_DOMAIN_REGISTRAR_URL: ${NEXT_PUBLIC_DOMAIN_REGISTRAR_URL:-}
     restart: unless-stopped
     init: true
     depends_on:

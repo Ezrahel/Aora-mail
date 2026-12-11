@@ -140,20 +140,25 @@ enum Role {
 // ─────────────────────────────────────────────
 
 model User {
-  id                  String    @id @default(cuid())
-  email               String    @unique
-  name                String
-  passwordHash        String
-  emailVerified       Boolean   @default(false)
-  emailVerifyToken    String?   @unique
-  resetToken          String?   @unique
-  resetTokenExpiry    DateTime?
-  failedLoginAttempts Int       @default(0)
+  id                       String    @id @default(cuid())
+  email                    String    @unique
+  name                     String
+  passwordHash             String
+  emailVerified            Boolean   @default(false)
+  emailVerifyToken         String?   @unique
+  /// HMAC of the 6-digit sign-up confirmation code; never the code itself.
+  emailVerifyCodeHash      String?
+  emailVerifyCodeExpiresAt DateTime?
+  emailVerifyCodeSentAt    DateTime?
+  emailVerifyCodeAttempts  Int       @default(0)
+  resetToken               String?   @unique
+  resetTokenExpiry         DateTime?
+  failedLoginAttempts      Int       @default(0)
   /// Platform operator (Aora staff). Never granted through the API; use scripts/grant-admin.
-  isPlatformAdmin     Boolean   @default(false)
-  lockedUntil         DateTime?
-  createdAt           DateTime  @default(now())
-  updatedAt           DateTime  @updatedAt
+  isPlatformAdmin          Boolean   @default(false)
+  lockedUntil              DateTime?
+  createdAt                DateTime  @default(now())
+  updatedAt                DateTime  @updatedAt
 
   memberships    OrganizationMember[]
   auditLogs      AuditLog[]
@@ -202,8 +207,12 @@ model Plan {
   name              String
   slug              String   @unique
   description       String?
-  annualPrice       Int // kobo (NGN * 100)
-  monthlyPrice      Int? // kobo
+  /// US cents. USD is the billing currency; other currencies are derived at checkout.
+  annualPrice       Int
+  /// US cents; null = monthly billing not offered for this plan.
+  monthlyPrice      Int?
+  /// US cents for six months; null = 6-month billing not offered for this plan.
+  semiannualPrice   Int?
   maxMailboxes      Int
   mailboxQuotaGb    Int
   maxDomains        Int
@@ -224,6 +233,8 @@ model Subscription {
   organizationId           String
   planId                   String
   status                   SubscriptionStatus @default(incomplete)
+  /// monthly | semiannual | yearly — the interval of the most recent paid period.
+  billingInterval          String             @default("yearly")
   currentPeriodStart       DateTime?
   currentPeriodEnd         DateTime?
   trialEndsAt              DateTime?
@@ -352,8 +363,8 @@ model Payment {
   id                String        @id @default(cuid())
   organizationId    String
   subscriptionId    String?
-  amount            Int // kobo
-  currency          String        @default("NGN")
+  amount            Int // minor units (cents) of `currency`
+  currency          String        @default("USD")
   status            PaymentStatus @default(pending)
   provider          String        @default("bachs")
   providerReference String        @unique
@@ -375,8 +386,8 @@ model Invoice {
   organizationId String
   subscriptionId String?
   number         String        @unique
-  amount         Int // kobo
-  currency       String        @default("NGN")
+  amount         Int // minor units (cents) of `currency`
+  currency       String        @default("USD")
   status         InvoiceStatus @default(pending)
   description    String?
   dueDate        DateTime?

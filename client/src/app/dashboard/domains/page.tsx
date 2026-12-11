@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DomainStatusBadge } from "@/components/ui/status-badge";
 import { DnsSetupPanel } from "@/components/dns/dns-setup-panel";
+import { DomainAvailability, domainBlockReason, useDomainCheck } from "@/components/domains/domain-availability";
 import { api } from "@/lib/api/client";
 import { ApiClientError } from "@/lib/api/errors";
 import { formatDate } from "@/lib/formatting";
@@ -81,10 +82,14 @@ export default function DomainsPage() {
     register,
     handleSubmit,
     reset,
+    watch,
+    setValue,
     formState: { errors },
   } = useForm<DomainFormValues>({
     resolver: zodResolver(domainSchema),
   });
+  const check = useDomainCheck(addOpen ? watch("name") ?? "" : "");
+  const blocked = domainBlockReason(check);
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
@@ -172,20 +177,27 @@ export default function DomainsPage() {
       >
         <form
           className="space-y-4"
-          onSubmit={handleSubmit((values) => createMutation.mutate(values))}
+          onSubmit={handleSubmit((values) => {
+            if (blocked) { toast.error(blocked); return; }
+            createMutation.mutate(values);
+          })}
           noValidate
         >
           <Input
             label="Domain name"
             placeholder="yourcompany.ng"
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
             error={errors.name?.message}
             {...register("name")}
           />
+          <DomainAvailability check={check} onPick={(d) => setValue("name", d, { shouldValidate: true })} />
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setAddOpen(false)}>
               Cancel
             </Button>
-            <Button type="submit" variant="accent" loading={createMutation.isPending}>
+            <Button type="submit" variant="accent" loading={createMutation.isPending} disabled={Boolean(blocked)}>
               Add domain
             </Button>
           </div>

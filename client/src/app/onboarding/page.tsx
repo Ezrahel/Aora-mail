@@ -12,20 +12,32 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DnsSetupPanel } from "@/components/dns/dns-setup-panel";
+import { DomainAvailability, domainBlockReason, useDomainCheck } from "@/components/domains/domain-availability";
+import { IntervalToggle } from "@/components/billing/interval-toggle";
 import { generateMailboxPassword } from "@/lib/security/password";
 import { api } from "@/lib/api/client";
 import { readPendingDomain } from "@/lib/scene/address";
 import { ApiClientError } from "@/lib/api/errors";
 import { useAuth } from "@/lib/auth/auth-context";
-import { PLANS } from "@/lib/constants/plans";
-import { formatNaira, cn } from "@/lib/formatting";
+import { INTERVAL_UNIT, bestSavings, isBillingInterval, offersInterval, planPrice } from "@/lib/constants/plans";
+import { formatMoney, cn } from "@/lib/formatting";
 import {
   createMailboxSchema,
   domainSchema,
   type CreateMailboxFormValues,
   type DomainFormValues,
 } from "@/lib/validation/schemas";
-import type { OnboardingStep } from "@/types";
+import type { BillingInterval, OnboardingStep } from "@/types";
+
+/** The interval picked on the public pricing page, carried through sign-up. */
+function readPendingInterval(): BillingInterval {
+  try {
+    const saved = sessionStorage.getItem("aora.pendingInterval");
+    return isBillingInterval(saved) ? saved : "yearly";
+  } catch {
+    return "yearly";
+  }
+}
 
 const STEPS: Array<{ id: OnboardingStep; label: string }> = [
   { id: "account", label: "Account" },
@@ -236,13 +248,18 @@ function DomainStep({ onDone }: { onDone: () => void }) {
   const {
     register,
     handleSubmit,
+    watch,
+    setValue,
     formState: { errors, isSubmitting },
   } = useForm<DomainFormValues>({
     resolver: zodResolver(domainSchema),
     defaultValues: { name: readPendingDomain() },
   });
+  const check = useDomainCheck(watch("name") ?? "");
+  const blocked = domainBlockReason(check);
 
   async function onSubmit(values: DomainFormValues) {
+    if (blocked) { toast.error(blocked); return; }
     try {
       const res = await api.createDomain(values);
       toast.success(res.message ?? "Domain added");
@@ -265,10 +282,14 @@ function DomainStep({ onDone }: { onDone: () => void }) {
       <Input
         label="Domain"
         placeholder="yourcompany.ng"
+        autoComplete="off"
+        autoCapitalize="none"
+        spellCheck={false}
         error={errors.name?.message}
         {...register("name")}
       />
-      <Button type="submit" variant="accent" loading={isSubmitting}>
+      <DomainAvailability check={check} onPick={(d) => setValue("name", d, { shouldValidate: true })} />
+      <Button type="submit" variant="accent" loading={isSubmitting} disabled={Boolean(blocked)}>
         Add domain
       </Button>
     </form>
@@ -283,16 +304,18 @@ function PlanStep({
   onDone: () => void;
 }) {
   const [pending, setPending] = useState<string | null>(null);
+  const [interval, setBillingInterval] = useState<BillingInterval>(readPendingInterval);
   const plansQuery = useQuery({
     queryKey: ["plans"],
     queryFn: async () => (await api.listPlans()).data,
   });
-  const plans = plansQuery.data?.length ? plansQuery.data : PLANS;
+  // Only plans the server knows can be bought; never fall back to built-in IDs.
+  const plans = plansQuery.data ?? [];
 
   async function choose(planId: string) {
     setPending(planId);
     try {
-      const res = await api.createCheckout(planId, "NGN");
+      const res = await api.createCheckout(planId, interval, "USD");
       window.location.assign(res.data.checkoutUrl);
     } catch (err) {
       toast.error(
@@ -308,9 +331,17 @@ function PlanStep({
       <div>
         <h2 className="text-lg font-semibold text-ink">Choose a plan</h2>
         <p className="mt-1 text-sm text-muted">
-          Payment is simulated in this demo. Production will charge via verified webhooks.
+          Pay monthly, every 6 months, or yearly in US dollars. You can switch to another currency on the checkout page.
         </p>
       </div>
+      <IntervalToggle value={interval} onChange={setBillingInterval} savings={bestSavings(plans)} />
+      {plansQuery.isLoading ? (
+        <Skeleton className="h-48" />
+      ) : !plans.length ? (
+        <div className="rounded-md border border-warning/40 bg-warning/10 p-4 text-sm text-ink">
+        {plansQuery.isError ? "We couldn't load plans right now. Please refresh the page." : "No plans are available for purchase yet. Please contact support."}
+      </div>
+      ) : null}
       <ul className="space-y-3">
         {plans.map((plan) => (
           <li
@@ -320,7 +351,7 @@ function PlanStep({
             <div>
               <p className="font-medium text-ink">{plan.name}</p>
               <p className="text-sm text-muted">
-                {formatNaira(plan.priceYearlyNgn)}/year · {plan.mailboxLimit} mailbox
+                {formatMoney(planPrice(plan, interval))}/{INTERVAL_UNIT[offersInterval(plan, interval) ? interval : "yearly"]} · {plan.mailboxLimit} mailbox
                 {plan.mailboxLimit === 1 ? "" : "es"}
               </p>
             </div>

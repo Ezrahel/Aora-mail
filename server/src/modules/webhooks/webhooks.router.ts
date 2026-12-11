@@ -3,8 +3,33 @@ import { prisma } from '../../lib/prisma';
 import { verifyWebhook } from '../payments/bachs.service';
 import { createAuditLog } from '../audit/audit.service';
 import { onSubscriptionActivated } from '../subscriptions/lifecycle.service';
+import { addBillingPeriod } from '../subscriptions/subscriptions.service';
+import { INTERVAL_LABEL, isBillingInterval, type BillingInterval } from '../payments/bachs.service';
 
 export const webhooksRouter = Router();
+
+/**
+ * True when a collection.succeeded event paid exactly what we asked for.
+ * Bachs reports amounts as decimal strings: `amount`/`currency` is what the
+ * customer paid (they may switch currency on the checkout page) and
+ * `settlement_amount`/`settlement_currency` is what we receive. Whichever pair
+ * is in the currency we charged must equal the charge — or, when the customer
+ * switched currency, the price we offered in that currency (currencyOptions).
+ */
+export function paidInFull(data: Record<string, unknown>, payment: { amount: number; currency: string; metadata?: unknown }): boolean {
+  const expected = new Map<string, number>([[payment.currency.toUpperCase(), payment.amount]]);
+  const offered = ((payment.metadata as Record<string, unknown> | null)?.currencyOptions ?? {}) as Record<string, unknown>;
+  for (const [code, amount] of Object.entries(offered)) {
+    if (typeof amount === 'string' && Number.isFinite(Number(amount))) expected.set(code.toUpperCase(), Math.round(Number(amount) * 100));
+  }
+  const pairs: Array<[unknown, unknown]> = [
+    [data.amount, data.currency],
+    [data.settlement_amount, data.settlement_currency],
+  ];
+  return pairs.some(([amount, currency]) =>
+    typeof currency === 'string' && expected.has(currency.toUpperCase())
+    && amount !== undefined && amount !== null && Math.round(Number(amount) * 100) === expected.get(currency.toUpperCase()));
+}
 
 /** Bachs webhooks are the only authority for activating paid service. */
 webhooksRouter.post('/bachs', async (req: Request, res: Response, next: NextFunction) => {
@@ -22,13 +47,15 @@ webhooksRouter.post('/bachs', async (req: Request, res: Response, next: NextFunc
     const reference = String(event.data?.reference ?? event.data?.merchant_reference ?? '');
     const payment = reference ? await prisma.payment.findUnique({ where: { providerReference: reference } }) : null;
     if (event.type === 'collection.succeeded' && payment) {
-      const amount = Math.round(Number(event.data?.settlement_amount ?? event.data?.amount ?? 0) * 100);
-      if (String(event.data?.currency ?? payment.currency) !== payment.currency || amount !== payment.amount) {
+      if (!paidInFull(event.data ?? {}, payment)) {
         await prisma.payment.update({ where: { id: payment.id }, data: { status: 'failed' } });
         await createAuditLog({ action: 'PAYMENT_FAILED', organizationId: payment.organizationId, metadata: { reference, reason: 'amount_or_currency_mismatch' } });
       } else if (payment.status !== 'success') {
         await prisma.payment.update({ where: { id: payment.id }, data: { status: 'success', verified: true } });
-        const planId = (payment.metadata as Record<string, unknown> | null)?.planId as string | undefined;
+        const meta = (payment.metadata as Record<string, unknown> | null) ?? {};
+        const planId = meta.planId as string | undefined;
+        // Payments made before interval choice existed carry none: they were annual.
+        const interval: BillingInterval = isBillingInterval(meta.interval) ? meta.interval : 'yearly';
         const plan = planId ? await prisma.plan.findUnique({ where: { id: planId } }) : null;
         if (plan) {
           const now = new Date();
@@ -36,12 +63,12 @@ webhooksRouter.post('/bachs', async (req: Request, res: Response, next: NextFunc
           // Early renewal of a running plan extends from its end date, not from today.
           const stillRunning = existing && ['active', 'trialing', 'past_due'].includes(existing.status) && existing.currentPeriodEnd && existing.currentPeriodEnd > now;
           const start = stillRunning ? existing!.currentPeriodEnd! : now;
-          const end = new Date(start); end.setFullYear(end.getFullYear() + 1);
-          const renewal = { planId: plan.id, status: 'active' as const, currentPeriodStart: start, currentPeriodEnd: end, cancelledAt: null, gracePeriodEndsAt: null, suspendedAt: null, retentionEndsAt: null, retentionProcessedAt: null };
+          const end = addBillingPeriod(start, interval);
+          const renewal = { planId: plan.id, billingInterval: interval, status: 'active' as const, currentPeriodStart: start, currentPeriodEnd: end, cancelledAt: null, gracePeriodEndsAt: null, suspendedAt: null, retentionEndsAt: null, retentionProcessedAt: null };
           const subscription = existing ? await prisma.subscription.update({ where: { id: existing.id }, data: renewal }) : await prisma.subscription.create({ data: { organizationId: payment.organizationId, ...renewal } });
           const count = await prisma.invoice.count({ where: { organizationId: payment.organizationId } });
-          await prisma.invoice.create({ data: { organizationId: payment.organizationId, subscriptionId: subscription.id, number: `INV-${now.getFullYear()}-${String(count + 1).padStart(4, '0')}`, amount: payment.amount, currency: payment.currency, status: 'paid', description: `${plan.name} plan — annual`, paidAt: now } });
-          await createAuditLog({ action: 'PAYMENT_COMPLETED', organizationId: payment.organizationId, metadata: { reference, planId, currency: payment.currency } });
+          await prisma.invoice.create({ data: { organizationId: payment.organizationId, subscriptionId: subscription.id, number: `INV-${now.getFullYear()}-${String(count + 1).padStart(4, '0')}`, amount: payment.amount, currency: payment.currency, status: 'paid', description: `${plan.name} plan — ${INTERVAL_LABEL[interval]}`, paidAt: now } });
+          await createAuditLog({ action: 'PAYMENT_COMPLETED', organizationId: payment.organizationId, metadata: { reference, planId, interval, currency: payment.currency } });
           // Activation is driven only by this verified webhook, never by the browser's redirect.
           // It runs in the background (errors are recorded as retryable jobs) so the webhook answers promptly.
           void onSubscriptionActivated(payment.organizationId);

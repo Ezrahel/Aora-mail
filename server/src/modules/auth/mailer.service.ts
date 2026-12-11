@@ -72,3 +72,20 @@ export function actionEmail(opts: { heading: string; body: string; actionLabel: 
 </td></tr></table></body></html>`;
   return { text, html };
 }
+
+/** A one-time code shown large, for flows the customer completes on the page they are on. */
+export function codeEmail(opts: { heading: string; body: string; code: string; footer: string }): { text: string; html: string } {
+  const text = `${opts.heading}\n\n${opts.body}\n\nYour code: ${opts.code}\n\n${opts.footer}\n\nAora Mail · ${env.APP_URL}`;
+  const html = `<!doctype html><html><body style="margin:0;background:#f4f4f2;font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;color:#333333">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:32px 16px">
+<table role="presentation" width="100%" style="max-width:520px;background:#ffffff;border-radius:8px;border:1px solid #e5e5e0" cellpadding="0" cellspacing="0"><tr><td style="padding:32px">
+<p style="margin:0 0 24px;font-weight:600;font-size:16px">Aora Mail</p>
+<h1 style="margin:0 0 12px;font-size:20px;color:#111">${escapeHtml(opts.heading)}</h1>
+<p style="margin:0 0 24px;line-height:1.5;color:#6B7280">${escapeHtml(opts.body)}</p>
+<p style="margin:0;font-family:SFMono-Regular,Menlo,Consolas,monospace;font-size:32px;font-weight:700;letter-spacing:8px;color:#111">${escapeHtml(opts.code)}</p>
+<p style="margin:24px 0 0;font-size:13px;line-height:1.5;color:#6B7280">${escapeHtml(opts.footer)}</p>
+</td></tr></table>
+<p style="font-size:12px;color:#9ca3af;margin-top:16px"><a href="${escapeHtml(env.APP_URL)}" style="color:#9ca3af">${escapeHtml(env.APP_URL.replace(/^https?:\/\//, ''))}</a></p>
+</td></tr></table></body></html>`;
+  return { text, html };
+}

@@ -1,5 +1,5 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import { registerSchema, loginSchema } from '../../common/validation/schemas';
+import { registerSchema, loginSchema, verifyCodeSchema, resendCodeSchema } from '../../common/validation/schemas';
 import * as authService from './auth.service';
 import { env } from '../../config/env';
 import { AppError } from '../../common/errors/app-error';
@@ -27,13 +27,39 @@ authRouter.post('/register', async (req: Request, res: Response, next: NextFunct
       email: parsed.email,
       password: parsed.password,
     });
-    setSessionCookie(res, result.token);
-    // The account exists at this point; a mail delivery problem must not turn
-    // registration into an error the user would retry ("email already exists").
-    await authService.sendVerificationEmail(result.user.id).catch((err: unknown) => {
-      logger.error({ err: (err as Error).message, userId: result.user.id }, 'Verification email failed');
+    // No session yet: the account opens only after the emailed code is entered.
+    // A delivery problem must not turn registration into an error the user would
+    // retry ("email already exists"); the confirmation page offers "resend".
+    let retryAfterSeconds = 0;
+    let codeSent = true;
+    try {
+      ({ retryAfterSeconds } = await authService.sendVerificationCode(result.userId));
+    } catch (err) {
+      codeSent = false;
+      logger.error({ err: (err as Error).message, userId: result.userId }, 'Verification code email failed');
+    }
+    res.status(201).json({
+      data: { verificationRequired: true, email: result.email, codeSent, retryAfterSeconds },
+      message: codeSent ? `We sent a 6-digit code to ${result.email}.` : 'Account created, but we could not send the code. Use "Resend code".',
+      meta: { requestId: req.requestId },
     });
-    res.status(201).json({ data: { user: result.user, organization: result.organization }, meta: { requestId: req.requestId } });
+  } catch (err) { next(err); }
+});
+
+authRouter.post('/verify-code', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { email, code } = verifyCodeSchema.parse(req.body);
+    const result = await authService.verifyCode(email, code);
+    setSessionCookie(res, result.token);
+    res.json({ data: { user: result.user, organization: result.organization }, message: 'Email confirmed. Welcome to Aora Mail.', meta: { requestId: req.requestId } });
+  } catch (err) { next(err); }
+});
+
+authRouter.post('/resend-code', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { email } = resendCodeSchema.parse(req.body);
+    const result = await authService.resendVerificationCode(email);
+    res.json({ data: { sent: true, retryAfterSeconds: result.retryAfterSeconds }, message: `If ${email} is waiting for confirmation, a new code is on its way.`, meta: { requestId: req.requestId } });
   } catch (err) { next(err); }
 });
 
@@ -71,7 +97,8 @@ authRouter.get('/session', async (req: Request, res: Response, next: NextFunctio
     const { prisma } = await import('../../lib/prisma');
     const user = await prisma.user.findUnique({ where: { id: payload.userId } });
     const org = await prisma.organization.findUnique({ where: { id: payload.organizationId } });
-    if (!user || !org) {
+    // An unconfirmed account has no session, even with an old cookie.
+    if (!user || !org || !user.emailVerified) {
       res.json({ data: null, meta: {} });
       return;
     }

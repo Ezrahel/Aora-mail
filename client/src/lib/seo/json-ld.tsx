@@ -54,12 +54,15 @@ export function pricingGraph(plans: Plan[]) {
       description: plan.features.join(", "),
       url: `${SITE.url}/register?plan=${plan.slug}`,
       availability: "https://schema.org/InStock",
-      priceSpecification: {
-        "@type": "UnitPriceSpecification",
-        price: plan.priceYearlyNgn,
-        priceCurrency: SITE.currency,
-        unitText: "YEAR",
-      },
+      priceSpecification: [
+        { "@type": "UnitPriceSpecification", price: plan.priceYearlyUsd, priceCurrency: SITE.currency, unitText: "YEAR" },
+        ...(plan.priceSemiannualUsd != null
+          ? [{ "@type": "UnitPriceSpecification", price: plan.priceSemiannualUsd, priceCurrency: SITE.currency, referenceQuantity: { "@type": "QuantitativeValue", value: 6, unitCode: "MON" } }]
+          : []),
+        ...(plan.priceMonthlyUsd != null
+          ? [{ "@type": "UnitPriceSpecification", price: plan.priceMonthlyUsd, priceCurrency: SITE.currency, unitText: "MONTH" }]
+          : []),
+      ],
     })),
   };
 }

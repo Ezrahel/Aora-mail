@@ -56,6 +56,7 @@ export class FakePrisma {
     if (!include || !row) return row;
     const out = { ...row };
     if (include.domain && row.domainId) out.domain = this.tables.domain.find((d) => d.id === row.domainId) ?? null;
+    if (include.organization && row.organizationId) out.organization = this.tables.organization.find((o) => o.id === row.organizationId) ?? null;
     if (include.plan && row.planId) out.plan = this.tables.plan.find((p) => p.id === row.planId) ?? null;
     if (include._count?.select?.mailboxes && model === 'domain') out._count = { mailboxes: this.tables.mailbox.filter((m) => m.domainId === row.id).length };
     return out;

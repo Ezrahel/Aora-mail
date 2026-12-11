@@ -9,7 +9,7 @@ export const SITE = {
   mailHost: "mail.joinaoramail.com",
   webmailUrl: (process.env.NEXT_PUBLIC_WEBMAIL_URL || "https://mail.joinaoramail.com/SOGo").replace(/\/+$/, ""),
   locale: "en-NG",
-  currency: "NGN",
+  currency: "USD",
 } as const;
 
 export const NAV_LINKS = [

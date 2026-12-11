@@ -84,7 +84,7 @@ describe('admin data exposure', () => {
 
 describe('organization roles', () => {
   it('lets members read but not change mail resources', async () => {
-    fakePrisma.tables.user.push({ id: 'member1', email: 'm@t.test', name: 'M', isPlatformAdmin: false });
+    fakePrisma.tables.user.push({ id: 'member1', email: 'm@t.test', name: 'M', isPlatformAdmin: false, emailVerified: true });
     fakePrisma.tables.organizationMember.push({ id: 'm3', organizationId: 'o1', userId: 'member1', role: 'member' });
     const read = await request(app).get('/api/domains').set('Cookie', cookieFor('member1'));
     expect(read.status).toBe(200);

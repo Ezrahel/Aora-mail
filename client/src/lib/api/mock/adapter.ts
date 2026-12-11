@@ -13,6 +13,8 @@ import type {
   OnboardingState,
   OnboardingStep,
   RegisterInput,
+  RegisterResult,
+  DomainCheckResult,
   Subscription,
 } from "@/types";
 import { PLANS } from "@/lib/constants/plans";
@@ -52,7 +54,7 @@ const ONBOARDING_ORDER: OnboardingStep[] = [
 ];
 
 export const mockApi = {
-  async register(input: RegisterInput): Promise<ApiResponse<AuthSession>> {
+  async register(input: RegisterInput): Promise<ApiResponse<RegisterResult>> {
     await delay();
     const store = readStore();
     if (store.users.some((u) => u.email.toLowerCase() === input.email.toLowerCase())) {
@@ -82,11 +84,11 @@ export const mockApi = {
       organization,
     };
 
+    void session;
     mutateStore((s) => {
       s.users.push(user);
       s.organizations.push(organization);
       s.passwords[user.email] = input.password;
-      s.session = session;
       s.onboarding = {
         currentStep: "domain",
         completedSteps: ["account", "business"],
@@ -94,7 +96,52 @@ export const mockApi = {
       };
     });
 
-    return ok(session, "Account created. Verify your email when ready.");
+    // Mock mode has no mailbox: the code is always 123456.
+    return ok(
+      { verificationRequired: true, email: user.email, codeSent: true, retryAfterSeconds: 60 },
+      "Mock mode: your confirmation code is 123456.",
+    );
+  },
+
+  async verifyCode(email: string, code: string): Promise<ApiResponse<AuthSession>> {
+    await delay();
+    const store = readStore();
+    const user = store.users.find((u) => u.email === email.toLowerCase());
+    if (!user || code !== "123456") {
+      throw new ApiClientError(400, { message: "That code is not correct.", code: "VERIFICATION_CODE_INVALID" });
+    }
+    const organization = store.organizations.find((o) => o.ownerId === user.id)!;
+    const session: AuthSession = { user: { ...user, emailVerified: true }, organization };
+    mutateStore((s) => {
+      const u = s.users.find((x) => x.id === user.id);
+      if (u) u.emailVerified = true;
+      s.session = session;
+    });
+    return ok(session, "Email confirmed.");
+  },
+
+  async resendCode(): Promise<ApiResponse<{ sent: true; retryAfterSeconds: number }>> {
+    await delay();
+    return ok({ sent: true, retryAfterSeconds: 60 }, "Mock mode: your confirmation code is 123456.");
+  },
+
+  async checkDomain(name: string): Promise<ApiResponse<DomainCheckResult>> {
+    await delay(300);
+    const domain = name.trim().toLowerCase();
+    const extension = domain.split(".").slice(1).join(".");
+    const known = ["com", "ng", "com.ng", "net", "org", "io", "co", "africa"];
+    const label = domain.split(".")[0];
+    if (!known.includes(extension)) {
+      return ok({
+        domain, registrableDomain: domain, extension, status: "invalid_extension", canConnect: false,
+        message: `.${extension} is not an available domain extension.`,
+        suggestions: ["com", "ng", "com.ng"].map((e) => ({ domain: `${label}.${e}`, status: "available" as const })),
+      });
+    }
+    return ok({
+      domain, registrableDomain: domain, extension, status: "registered", canConnect: true,
+      message: `${domain} is already registered. If it's your domain, you can connect it.`, suggestions: [],
+    });
   },
 
   async login(input: LoginInput): Promise<ApiResponse<AuthSession>> {
@@ -106,6 +153,12 @@ export const mockApi = {
       throw new ApiClientError(401, {
         message: "Incorrect email or password.",
         code: "INVALID_CREDENTIALS",
+      });
+    }
+    if (!user.emailVerified) {
+      throw new ApiClientError(403, {
+        message: `Confirm your email to continue. Mock mode: the code is 123456.`,
+        code: "EMAIL_NOT_VERIFIED",
       });
     }
     const organization = store.organizations.find((o) => o.ownerId === user.id);
@@ -471,7 +524,8 @@ export const mockApi = {
         {
           id: createId("inv"),
           number: `INV-${new Date().getFullYear()}-001`,
-          amountNgn: plan.priceYearlyNgn,
+          amount: plan.priceYearlyUsd,
+          currency: "USD",
           status: "paid",
           issuedAt,
           paidAt: issuedAt,

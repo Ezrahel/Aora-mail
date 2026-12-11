@@ -4,6 +4,7 @@ import bcrypt from 'bcrypt';
 const prisma = new PrismaClient();
 
 async function main(): Promise<void> {
+  // Prices are in US cents and listed cheapest first: Starter, Business, Pro.
   const plans = [
     {
       id: 'plan_starter',
@@ -11,8 +12,9 @@ async function main(): Promise<void> {
       slug: 'starter',
       sendLimitPerHour: 100,
       description: 'For solo founders and small teams getting started.',
-      annualPrice: 800000, // ₦8,000 in kobo
-      monthlyPrice: 120000, // ₦1,200
+      annualPrice: 599, // $5.99 a year (US cents)
+      monthlyPrice: 70, // $0.70 a month
+      semiannualPrice: 349, // $3.49 for 6 months
       maxMailboxes: 1,
       mailboxQuotaGb: 5,
       maxDomains: 1,
@@ -26,8 +28,9 @@ async function main(): Promise<void> {
       slug: 'business',
       sendLimitPerHour: 200,
       description: 'For growing businesses that need more mailboxes.',
-      annualPrice: 2000000, // ₦20,000 in kobo
-      monthlyPrice: 280000, // ₦2,800
+      annualPrice: 1299, // $12.99 a year
+      monthlyPrice: 120, // $1.20 a month
+      semiannualPrice: 699, // $6.99 for 6 months
       maxMailboxes: 5,
       mailboxQuotaGb: 10,
       maxDomains: 2,
@@ -41,8 +44,9 @@ async function main(): Promise<void> {
       slug: 'pro',
       sendLimitPerHour: 300,
       description: 'For established businesses with larger teams.',
-      annualPrice: 3000000, // ₦30,000 in kobo
-      monthlyPrice: 420000, // ₦4,200
+      annualPrice: 1999, // $19.99 a year
+      monthlyPrice: 199, // $1.99 a month
+      semiannualPrice: 1099, // $10.99 for 6 months
       maxMailboxes: 10,
       mailboxQuotaGb: 15,
       maxDomains: 5,
@@ -168,8 +172,8 @@ async function main(): Promise<void> {
       organizationId: demoOrganization.id,
       subscriptionId: demoSubscription.id,
       number: 'DEMO-2026-001',
-      amount: 280000,
-      currency: 'NGN',
+      amount: 1299,
+      currency: 'USD',
       status: 'paid',
       description: 'Demo Business plan subscription',
       paidAt: new Date(),

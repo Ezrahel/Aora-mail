@@ -1,10 +1,11 @@
 import { cn } from "@/lib/formatting";
-import type { InputHTMLAttributes } from "react";
+import type { InputHTMLAttributes, Ref } from "react";
 
 interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
   label?: string;
   error?: string;
   hint?: string;
+  ref?: Ref<HTMLInputElement>;
 }
 
 export function Input({ className, label, error, hint, id, ...props }: InputProps) {
