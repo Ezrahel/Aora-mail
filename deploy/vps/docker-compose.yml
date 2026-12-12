@@ -63,6 +63,8 @@ services:
         NEXT_PUBLIC_WEBMAIL_URL: https://mail.joinaoramail.com/SOGo
         # Where to buy an unregistered domain; {domain} is replaced. Empty = no link.
         NEXT_PUBLIC_DOMAIN_REGISTRAR_URL: ${NEXT_PUBLIC_DOMAIN_REGISTRAR_URL:-}
+        NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION: ${NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION:-}
+        NEXT_PUBLIC_BING_SITE_VERIFICATION: ${NEXT_PUBLIC_BING_SITE_VERIFICATION:-}
     restart: unless-stopped
     init: true
     depends_on:

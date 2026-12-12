@@ -1,23 +1,14 @@
 import type { Metadata } from "next";
+import { FAQS } from "@/lib/constants/faq";
 import { faqGraph, JsonLd } from "@/lib/seo/json-ld";
 import { publicPage } from "@/lib/seo/metadata";
 
 export const metadata: Metadata = publicPage({
   title: "Business Email FAQ",
-  description: "Straight answers about business email: using your own domain, DNS setup, mailbox limits, Outlook and Apple Mail, migration and cancellation.",
+  description: "Straight answers about business email: using your own domain, DNS setup, pricing, monthly billing, mailbox limits, Outlook and Apple Mail, migration and cancellation.",
   path: "/faq",
 });
 
-const FAQS: Array<{ q: string; a: string }> = [
-  { q: "What is business email?", a: "Business email is email on your own domain — for example info@yourcompany.ng — so customers recognize and trust your messages. It's the difference between looking established and looking temporary." },
-  { q: "Can I use my existing domain?", a: "Yes. Add your domain in the dashboard and follow the DNS instructions we provide for that domain. We cover MX, SPF, DKIM and DMARC." },
-  { q: "Can I buy a domain through the platform?", a: "Domain purchase availability depends on configuration. You can always connect a domain registered elsewhere — any registrar works." },
-  { q: "How many email addresses can I create?", a: "It depends on your plan. Starter includes 1 mailbox, Business up to 5, and Pro up to 10. Exact limits are shown on Pricing and enforced at creation." },
-  { q: "Can I use Gmail/Outlook/Apple Mail with my mailbox?", a: "Yes. Each mailbox includes IMAP and SMTP settings for Outlook, Apple Mail, Thunderbird, Android, iPhone. Webmail is also available." },
-  { q: "Do you help configure DNS?", a: "Yes. We show the exact records you need, explain what each one does, and let you verify when they are live. One-click copy, clear status." },
-  { q: "Can I migrate from another provider?", a: "Migration assistance is available on higher plans. Contact support after signup to discuss your current setup and timeline." },
-  { q: "What happens if I cancel?", a: "Cancellation and retention policies are configurable. Typically, access continues until the end of the paid period; confirm details in your subscription settings." },
-];
 
 export default function FaqPage() {
   return (

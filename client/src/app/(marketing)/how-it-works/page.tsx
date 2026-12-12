@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Journey } from "@/components/landing/journey";
 import { buttonClasses } from "@/components/ui/button";
+import { howToGraph, JsonLd } from "@/lib/seo/json-ld";
 import { publicPage } from "@/lib/seo/metadata";
 
 export const metadata: Metadata = publicPage({
@@ -14,6 +15,7 @@ export const metadata: Metadata = publicPage({
 export default function HowItWorksPage() {
   return (
     <>
+      <JsonLd data={howToGraph()} />
       <section data-scene={1} className="flex min-h-[100svh] flex-col items-center justify-center px-6 text-center">
         <p className="eyebrow rise">How it works</p>
         <h1 className="text-display rise mt-6 max-w-[46rem] text-ink" style={{ "--i": 1 } as React.CSSProperties}>Four steps from signup to a working inbox.</h1>

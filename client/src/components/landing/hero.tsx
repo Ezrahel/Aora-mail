@@ -65,7 +65,7 @@ export function Hero() {
     <section data-scene={0} className="relative flex min-h-[100svh] flex-col justify-end pb-10 pt-[36svh] lg:justify-center lg:pb-16 lg:pt-24">
       <div className="mx-auto w-full max-w-[1240px] px-5 sm:px-8">
         <div className="max-w-[640px]">
-          <p className="eyebrow rise flex items-center gap-2.5"><span className="live-dot" />Business email, made clear</p>
+          <p className="eyebrow rise flex items-center gap-2.5">Business email, made clear</p>
           <h1 className="text-display rise mt-6 text-ink" style={{ "--i": 1 } as React.CSSProperties}>
             <span className="sr-only">Email that looks like your business.</span>
             <span aria-hidden className="block">Email that</span>

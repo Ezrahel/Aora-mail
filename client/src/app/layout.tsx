@@ -21,11 +21,21 @@ export const metadata: Metadata = {
   keywords: [
     "business email",
     "business email Nigeria",
-    "professional email",
+    "professional email address",
     "custom domain email",
     "email hosting Nigeria",
+    "cheap business email",
+    "monthly business email plan",
     ".ng domain email",
+    ".com.ng email",
+    "company email address",
+    "domain email setup",
+    "IMAP SMTP email hosting",
   ],
+  verification: {
+    ...(process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION ? { google: process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION } : {}),
+    ...(process.env.NEXT_PUBLIC_BING_SITE_VERIFICATION ? { other: { "msvalidate.01": process.env.NEXT_PUBLIC_BING_SITE_VERIFICATION } } : {}),
+  },
   formatDetection: { telephone: false, address: false, email: false },
   appleWebApp: { capable: true, title: SITE.name, statusBarStyle: "black-translucent" },
   openGraph: {
@@ -67,6 +77,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       suppressHydrationWarning
     >
       <body className="min-h-full flex flex-col bg-background text-ink" suppressHydrationWarning>
+        <link rel="alternate" type="text/markdown" href="/llms.txt" title="Aora Mail for AI agents" />
         <JsonLd data={siteGraph} />
         <Providers>{children}</Providers>
       </body>

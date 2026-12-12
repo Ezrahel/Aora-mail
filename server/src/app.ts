@@ -9,6 +9,7 @@ import { logger } from './common/logging/logger';
 import { requestIdMiddleware } from './common/middleware/request-id';
 import { csrfProtection } from './common/middleware/csrf';
 import { errorHandler } from './common/middleware/error-handler';
+import { statusRouter } from './modules/status/status.router';
 import { generalLimiter, loginLimiter, registerLimiter, passwordResetLimiter, verifyCodeLimiter, resendCodeLimiter, domainCheckLimiter, domainVerifyLimiter, mailboxCreateLimiter, paymentLimiter } from './common/middleware/rate-limit';
 import { authMiddleware, loadUserMiddleware, requireAuth, requireOrgRole } from './common/middleware/auth';
 
@@ -154,6 +155,7 @@ export function createApp(): express.Express {
   mount('/plans', plansRouter);
   mount('/organizations', organizationsRouter);
   mount('/domain-check', domainCheckRouter);
+  mount('/status', statusRouter);
   mount('/domains', domainsRouter);
   mount('/mailboxes', mailboxesRouter);
   mount('/forwarders', forwardersRouter);
