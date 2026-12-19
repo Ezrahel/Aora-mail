@@ -18,6 +18,7 @@
     "test:integration": "jest --testPathPattern=tests/integration --runInBand",
     "admin:grant": "node dist/scripts/grant-admin.js",
     "diagnose:outbound-ip": "node dist/scripts/outbound-ip.js",
+    "diagnose:smtp": "node dist/scripts/smtp-check.js",
     "db:migrate:mailcow": "prisma db execute --file prisma/sql/20261209_mailcow_integration.sql --schema prisma/schema.prisma",
     "db:migrate:billing-signup": "node prisma/run-sql-file.js prisma/sql/20261210_signup_codes_and_billing_intervals.sql"
   },

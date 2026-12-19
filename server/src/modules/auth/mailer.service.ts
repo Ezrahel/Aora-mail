@@ -37,7 +37,9 @@ export async function sendTransactionalEmail(input: { to: string; subject: strin
       await smtp.sendMail({ from: env.TRANSACTIONAL_FROM, to: input.to, subject: input.subject, text: input.text, html: input.html });
       return;
     } catch (err) {
-      logger.error({ err: (err as Error).message, subject: input.subject }, 'Transactional SMTP send failed');
+      // The SMTP code and server reply are what tell a login failure (535) from a sender rejection (553) or a network error.
+      const e = err as NodeJS.ErrnoException & { responseCode?: number; response?: string; command?: string };
+      logger.error({ err: e.message, code: e.code, command: e.command, responseCode: e.responseCode, response: e.response, subject: input.subject }, 'Transactional SMTP send failed');
       throw new AppError(502, 'INTERNAL_ERROR', 'We could not send email right now. Please try again shortly.');
     }
   }
