@@ -41,7 +41,7 @@ export function PricingCard({
           : null}
       </p>
       <p className="mt-2 font-mono text-xs text-muted">
-        {plan.mailboxLimit} mailbox{plan.mailboxLimit === 1 ? "" : "es"} · {plan.storageGbPerMailbox} GB{plan.mailboxLimit === 1 ? "" : " each"}
+        {plan.mailboxLimit} mailbox{plan.mailboxLimit === 1 ? "" : "es"} · {plan.mailboxLimit * plan.storageGbPerMailbox} GB · {plan.domainLimit} domain{plan.domainLimit === 1 ? "" : "s"}
       </p>
       <ul className="mt-6 flex-1 space-y-2.5 border-t border-border pt-6">
         {plan.features.map((feature) => (

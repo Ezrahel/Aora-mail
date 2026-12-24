@@ -62,6 +62,7 @@ export interface Plan {
   priceSemiannualNgn?: number | null;
   currencies?: Currency[];
   mailboxLimit: number;
+  domainLimit: number;
   storageGbPerMailbox: number;
   features: string[];
   highlighted?: boolean;
@@ -159,6 +160,53 @@ export interface Subscription {
   billingInterval: BillingInterval;
   renewalDate: string;
   paymentStatus: "paid" | "pending" | "failed";
+  /** Domains bought on top of the plan (Pro add-on). */
+  extraDomains?: number;
+  includedDomains?: number;
+  domainAddonAvailable?: boolean;
+  /** A prepaid switch to another plan that starts at `effectiveAt`. */
+  pendingChange?: { planId: string; planName: string | null; interval: BillingInterval; effectiveAt: string; amountUsd: number } | null;
+  /** Account credit in USD, spent automatically on the next purchase. */
+  creditUsd?: number;
+}
+
+export type PlanChangeKind = "new" | "renew" | "upgrade" | "downgrade";
+
+/** What buying a plan costs this customer right now. */
+export interface PlanQuote {
+  planId: string;
+  kind: PlanChangeKind;
+  /** What the customer pays now, after account credit. */
+  amountUsd: number;
+  /** Full price before credit. */
+  grossUsd: number;
+  creditAppliedUsd: number;
+  /** Interval after checkout; upgrades keep the current one. */
+  interval: BillingInterval;
+  effectiveAt: string;
+  periodEnd: string;
+  extraDomains: number;
+  blockedReason: string | null;
+  warnings: string[];
+}
+
+export interface DomainAddonQuote {
+  quantity: number;
+  amountUsd: number;
+  creditAppliedUsd: number;
+  pricePerYearUsd: number;
+  periodEnd: string | null;
+  includedDomains: number;
+  extraDomains: number;
+  domainsInUse: number;
+  maxQuantity: number;
+  blockedReason: string | null;
+}
+
+export interface BillingQuotes {
+  creditUsd: number;
+  plans: PlanQuote[];
+  domainAddon: DomainAddonQuote | null;
 }
 
 export interface Invoice {

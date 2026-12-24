@@ -316,7 +316,13 @@ function PlanStep({
     setPending(planId);
     try {
       const res = await api.createCheckout(planId, interval, "USD");
-      window.location.assign(res.data.checkoutUrl);
+      if (res.data.checkoutUrl) {
+        window.location.assign(res.data.checkoutUrl);
+      } else {
+        // Account credit covered the plan; it is already active.
+        toast.success("Plan activated with your account credit.");
+        onDone();
+      }
     } catch (err) {
       toast.error(
         err instanceof ApiClientError ? err.message : "Could not activate plan.",
@@ -352,7 +358,8 @@ function PlanStep({
               <p className="font-medium text-ink">{plan.name}</p>
               <p className="text-sm text-muted">
                 {formatMoney(planPrice(plan, interval))}/{INTERVAL_UNIT[offersInterval(plan, interval) ? interval : "yearly"]} · {plan.mailboxLimit} mailbox
-                {plan.mailboxLimit === 1 ? "" : "es"}
+                {plan.mailboxLimit === 1 ? "" : "es"} · {plan.mailboxLimit * plan.storageGbPerMailbox} GB
+                {plan.domainLimit ? ` · ${plan.domainLimit} domain${plan.domainLimit === 1 ? "" : "s"}` : null}
               </p>
             </div>
             <Button

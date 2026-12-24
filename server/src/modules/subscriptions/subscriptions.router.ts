@@ -37,11 +37,31 @@ subscriptionsRouter.post('/checkout', async (req: Request, res: Response, next: 
   } catch (err) { next(err); }
 });
 
-subscriptionsRouter.post('/:id/cancel', async (req: Request, res: Response, next: NextFunction) => {
+// Price of each plan for this organization right now: renewal, prorated upgrade
+// or scheduled downgrade. Includes the extra-domain add-on on plans that offer it.
+subscriptionsRouter.get('/quotes', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const immediate = req.query.immediate === 'true';
-    const sub = await subsService.cancelSubscription(req.organizationId!, req.user!.id, immediate);
-    res.json({ data: sub, meta: {} });
+    const interval = subsService.parseBillingInterval(req.query.interval);
+    const domains = req.query.domains === undefined ? 1 : Number(req.query.domains);
+    if (!interval || !Number.isInteger(domains)) { res.status(422).json({ error: { code: 'VALIDATION_ERROR', message: 'Choose monthly, 6-month or yearly billing and a whole number of domains.' } }); return; }
+    res.json({ data: await subsService.getQuotes(req.organizationId!, interval, domains), meta: {} });
+  } catch (err) { next(err); }
+});
+
+subscriptionsRouter.post('/addons/domains', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { quantity, currency = 'USD' } = req.body as { quantity?: unknown; currency?: unknown };
+    if (!Number.isInteger(quantity) || !isSupportedCurrency(currency)) { res.status(422).json({ error: { code: 'VALIDATION_ERROR', message: 'Choose how many extra domains to add, paid in USD or NGN.' } }); return; }
+    const result = await subsService.initiateDomainAddonCheckout(req.organizationId!, req.user!.id, quantity as number, currency);
+    res.json({ data: result, meta: {} });
+  } catch (err) { next(err); }
+});
+
+// Paid plans can't be cancelled; only a scheduled change that hasn't started can be, for account credit.
+subscriptionsRouter.post('/scheduled-change/cancel', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const result = await subsService.cancelScheduledChange(req.organizationId!, req.user!.id);
+    res.json({ data: result, message: 'Scheduled plan change cancelled.', meta: {} });
   } catch (err) { next(err); }
 });
 

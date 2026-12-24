@@ -7,6 +7,7 @@ import { createAuditLog } from '../audit/audit.service';
 import { restoreBillingSuspensions, suspendOrganizationMailboxes } from '../mailboxes/mailboxes.service';
 import { applyPlanLimits, provisionDomain } from '../domains/domains.service';
 import { retryDueJobs } from '../provisioning/provisioning.service';
+import { applyScheduledChanges } from './plan-changes';
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -19,11 +20,23 @@ const DAY = 24 * 60 * 60 * 1000;
  *   suspended ──retention ends──▶ flagged for an administrator
  *                                 (deleted only if RETENTION_AUTO_DELETE=true)
  *   any ──verified payment──▶ active (billing suspensions lifted automatically)
+ *   prepaid downgrade ──its start date──▶ new plan and limits applied
  *
  * Customer email is never deleted at expiry.
  */
 export async function runLifecycle(now = new Date()): Promise<Record<string, number>> {
-  const summary = { pastDue: 0, suspended: 0, retentionExpired: 0, purged: 0, retried: 0 };
+  const summary = { planChanges: 0, pastDue: 0, suspended: 0, retentionExpired: 0, purged: 0, retried: 0 };
+
+  // 0. Prepaid downgrades whose start date has come.
+  for (const organizationId of await applyScheduledChanges(now)) {
+    summary.planChanges++;
+    await createAuditLog({ action: 'PLAN_CHANGED', organizationId, metadata: { reason: 'scheduled_change' } });
+    try {
+      await applyPlanLimits(organizationId);
+    } catch (err) {
+      logger.error({ organizationId, reason: describeFailure(err) }, 'Applying limits after a scheduled plan change failed; will be retried');
+    }
+  }
 
   // 1. Renewal date passed → grace period.
   const lapsed = await prisma.subscription.findMany({ where: { status: 'active', currentPeriodEnd: { lt: now } } });

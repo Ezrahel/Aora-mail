@@ -172,6 +172,8 @@ model Organization {
   name      String
   slug      String   @unique
   ownerId   String
+  /// Account credit in US cents, used automatically on the next purchase (e.g. from a cancelled scheduled plan change).
+  billingCreditCents Int @default(0)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -245,6 +247,14 @@ model Subscription {
   retentionEndsAt          DateTime?
   /// Set once the retention period has been processed (flagged or deleted).
   retentionProcessedAt     DateTime?
+  /// Domains bought on top of the plan's allowance (domain add-on, Pro only).
+  extraDomains             Int                @default(0)
+  /// A prepaid switch to another plan that starts at pendingChangeAt (downgrades wait for the period end).
+  pendingPlanId            String?
+  pendingBillingInterval   String?
+  pendingChangeAt          DateTime?
+  /// What the scheduled change was paid with (cash + credit, US cents); returned as credit if it is cancelled.
+  pendingAmountCents       Int                @default(0)
   paystackSubscriptionCode String?            @unique
   paystackEmailToken       String?
   createdAt                DateTime           @default(now())
@@ -255,6 +265,7 @@ model Subscription {
 
   @@index([organizationId])
   @@index([status])
+  @@index([pendingChangeAt])
 }
 
 model Domain {

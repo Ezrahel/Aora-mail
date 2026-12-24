@@ -144,6 +144,8 @@ export function createApp(): express.Express {
   app.use(`${v1Prefix}/payments`, paymentLimiter);
   app.use(`${apiPrefix}/subscriptions/checkout`, paymentLimiter);
   app.use(`${v1Prefix}/subscriptions/checkout`, paymentLimiter);
+  app.use(`${apiPrefix}/subscriptions/addons`, paymentLimiter);
+  app.use(`${v1Prefix}/subscriptions/addons`, paymentLimiter);
   app.use(generalLimiter);
 
   function mount(path: string, router: express.Router): void {

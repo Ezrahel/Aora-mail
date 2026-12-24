@@ -3,8 +3,7 @@ import { prisma } from '../../lib/prisma';
 import { verifyWebhook } from '../payments/bachs.service';
 import { createAuditLog } from '../audit/audit.service';
 import { onSubscriptionActivated } from '../subscriptions/lifecycle.service';
-import { addBillingPeriod } from '../subscriptions/subscriptions.service';
-import { INTERVAL_LABEL, isBillingInterval, type BillingInterval } from '../payments/bachs.service';
+import { applyPaidCheckout, recordPaidCheckout, type CheckoutMeta } from '../subscriptions/plan-changes';
 
 export const webhooksRouter = Router();
 
@@ -52,23 +51,12 @@ webhooksRouter.post('/bachs', async (req: Request, res: Response, next: NextFunc
         await createAuditLog({ action: 'PAYMENT_FAILED', organizationId: payment.organizationId, metadata: { reference, reason: 'amount_or_currency_mismatch' } });
       } else if (payment.status !== 'success') {
         await prisma.payment.update({ where: { id: payment.id }, data: { status: 'success', verified: true } });
-        const meta = (payment.metadata as Record<string, unknown> | null) ?? {};
-        const planId = meta.planId as string | undefined;
-        // Payments made before interval choice existed carry none: they were annual.
-        const interval: BillingInterval = isBillingInterval(meta.interval) ? meta.interval : 'yearly';
-        const plan = planId ? await prisma.plan.findUnique({ where: { id: planId } }) : null;
-        if (plan) {
-          const now = new Date();
-          const existing = await prisma.subscription.findFirst({ where: { organizationId: payment.organizationId }, orderBy: { createdAt: 'desc' } });
-          // Early renewal of a running plan extends from its end date, not from today.
-          const stillRunning = existing && ['active', 'trialing', 'past_due'].includes(existing.status) && existing.currentPeriodEnd && existing.currentPeriodEnd > now;
-          const start = stillRunning ? existing!.currentPeriodEnd! : now;
-          const end = addBillingPeriod(start, interval);
-          const renewal = { planId: plan.id, billingInterval: interval, status: 'active' as const, currentPeriodStart: start, currentPeriodEnd: end, cancelledAt: null, gracePeriodEndsAt: null, suspendedAt: null, retentionEndsAt: null, retentionProcessedAt: null };
-          const subscription = existing ? await prisma.subscription.update({ where: { id: existing.id }, data: renewal }) : await prisma.subscription.create({ data: { organizationId: payment.organizationId, ...renewal } });
-          const count = await prisma.invoice.count({ where: { organizationId: payment.organizationId } });
-          await prisma.invoice.create({ data: { organizationId: payment.organizationId, subscriptionId: subscription.id, number: `INV-${now.getFullYear()}-${String(count + 1).padStart(4, '0')}`, amount: payment.amount, currency: payment.currency, status: 'paid', description: `${plan.name} plan — ${INTERVAL_LABEL[interval]}`, paidAt: now } });
-          await createAuditLog({ action: 'PAYMENT_COMPLETED', organizationId: payment.organizationId, metadata: { reference, planId, interval, currency: payment.currency } });
+        const meta = (payment.metadata as CheckoutMeta | null) ?? {};
+        // New plan, renewal, prorated upgrade, scheduled downgrade or extra domains.
+        const applied = await applyPaidCheckout(payment.organizationId, meta);
+        if (applied) {
+          // Spends any account credit the purchase used, and writes the invoice and audit entry.
+          await recordPaidCheckout(payment.organizationId, applied, payment, meta, reference);
           // Activation is driven only by this verified webhook, never by the browser's redirect.
           // It runs in the background (errors are recorded as retryable jobs) so the webhook answers promptly.
           void onSubscriptionActivated(payment.organizationId);

@@ -9,6 +9,7 @@ import { getEmailProvider } from '../../providers/email/provider-registry';
 import { describeFailure, toCustomerError } from '../../providers/email/provider-errors';
 import { createAuditLog } from '../audit/audit.service';
 import { domainLimitsFor, getServiceState, canCreateDomain } from '../plans/plans.service';
+import { DOMAIN_ADDON_CENTS_PER_YEAR, formatUsdCents } from '../subscriptions/plan-changes';
 import { JobInProgressError, registerRetryHandler, runJob } from '../provisioning/provisioning.service';
 import { alternativeExtensions, checkExtension, splitDomain } from './domain-availability';
 import {
@@ -198,7 +199,14 @@ export async function createDomain(organizationId: string, userId: string, name:
   const count = await prisma.domain.count({ where: { organizationId } });
   if (state.entitlements) {
     if (!canCreateDomain(state.entitlements, count)) {
-      throw new AppError(403, 'DOMAIN_LIMIT_EXCEEDED', `Your plan allows up to ${state.entitlements.maxDomains} domain(s). Upgrade to add more.`);
+      const max = state.entitlements.maxDomains;
+      if (state.domainAddonAvailable) {
+        throw new AppError(403, 'DOMAIN_LIMIT_EXCEEDED', `You've used all ${max} domains on your plan. Add more for ${formatUsdCents(DOMAIN_ADDON_CENTS_PER_YEAR)} a year each on the Subscription page.`);
+      }
+      const next = await prisma.plan.findFirst({ where: { isActive: true, maxDomains: { gt: max } }, orderBy: { annualPrice: 'asc' } });
+      throw new AppError(403, 'DOMAIN_LIMIT_EXCEEDED', next
+        ? `Your plan allows ${max} domain${max === 1 ? '' : 's'}. Upgrade to ${next.name} for up to ${next.maxDomains} domains. You only pay the difference for the time left on your plan.`
+        : `Your plan allows ${max} domain${max === 1 ? '' : 's'}. Contact support to add more.`);
     }
   } else if (count >= 1) {
     throw new AppError(403, 'SUBSCRIPTION_REQUIRED', 'Choose a plan before adding more domains.');

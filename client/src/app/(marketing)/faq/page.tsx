@@ -5,7 +5,7 @@ import { publicPage } from "@/lib/seo/metadata";
 
 export const metadata: Metadata = publicPage({
   title: "Business Email FAQ",
-  description: "Straight answers about business email: using your own domain, DNS setup, pricing, monthly billing, mailbox limits, Outlook and Apple Mail, migration and cancellation.",
+  description: "Straight answers about business email: using your own domain, DNS setup, pricing, monthly billing, mailbox limits, Outlook and Apple Mail, migration, plan changes and refunds.",
   path: "/faq",
 });
 

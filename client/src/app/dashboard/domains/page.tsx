@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -35,6 +36,7 @@ const NEXT_STEP_HINT: Record<string, string> = {
 
 export default function DomainsPage() {
   const queryClient = useQueryClient();
+  const router = useRouter();
   const [addOpen, setAddOpen] = useState(false);
   const [selected, setSelected] = useState<Domain | null>(null);
   const [toRemove, setToRemove] = useState<Domain | null>(null);
@@ -54,6 +56,14 @@ export default function DomainsPage() {
       await queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     },
     onError: (err) => {
+      if (err instanceof ApiClientError && err.code === "DOMAIN_LIMIT_EXCEEDED") {
+        // The message says whether to upgrade or buy extra domains; both happen on the Subscription page.
+        toast.error(err.message, {
+          duration: 10_000,
+          action: { label: "View options", onClick: () => router.push("/dashboard/subscription") },
+        });
+        return;
+      }
       toast.error(
         err instanceof ApiClientError
           ? err.message

@@ -1,13 +1,18 @@
 import { prisma } from '../../lib/prisma';
 import { AppError, notFound } from '../../common/errors/app-error';
-import { createAuditLog } from '../audit/audit.service';
 import { v4 as uuid } from 'uuid';
-import { INTERVAL_LABEL, INTERVAL_MONTHS, availableCurrencies, createCheckout, formatAmount, isBillingInterval, minorUnitsFor, priceForInterval, type BillingInterval, type SupportedCurrency } from '../payments/bachs.service';
+import { availableCurrencies, createCheckout, formatAmount, isBillingInterval, minorUnitsFor, priceForInterval, type BillingInterval, type SupportedCurrency } from '../payments/bachs.service';
+import { MAX_DOMAIN_ADDON_QUANTITY, addBillingPeriod, applyCredit, applyPaidCheckout, cancelScheduledChange as cancelChange, domainAddonAvailable, domainAddonPrice, isRunning, quoteDomainAddon, quotePlan, recordPaidCheckout, type CheckoutMeta, type PlanQuote } from './plan-changes';
+import { onSubscriptionActivated } from './lifecycle.service';
 
 export async function getSubscription(organizationId: string): Promise<unknown | null> {
   const sub = await prisma.subscription.findFirst({ where: { organizationId }, include: { plan: true }, orderBy: { createdAt: 'desc' } });
   if (!sub) return null;
-  return toPublicSubscription(sub);
+  const [pendingPlan, org] = await Promise.all([
+    sub.pendingPlanId ? prisma.plan.findUnique({ where: { id: sub.pendingPlanId } }) : null,
+    prisma.organization.findUnique({ where: { id: organizationId } }),
+  ]);
+  return { ...(toPublicSubscription(sub, pendingPlan?.name) as object), creditUsd: (org?.billingCreditCents ?? 0) / 100 };
 }
 
 export async function listInvoices(organizationId: string, opts: { page: number; limit: number }): Promise<{ data: unknown[]; total: number }> {
@@ -26,14 +31,74 @@ export async function selectPlan(organizationId: string, userId: string, planId:
   throw new AppError(409, 'PAYMENT_FAILED', 'Use checkout to activate or change a plan.');
 }
 
-export async function initiateBachsCheckout(organizationId: string, userId: string, planId: string, currency: SupportedCurrency, interval: BillingInterval = 'yearly'): Promise<{ checkoutUrl: string; reference: string; currency: SupportedCurrency; amount: string; interval: BillingInterval }> {
-  const plan = await prisma.plan.findUnique({ where: { id: planId } });
-  if (!plan || !plan.isActive) throw notFound('Plan not found.');
+interface BillingContext {
+  sub: (Awaited<ReturnType<typeof prisma.subscription.findFirst>> & { plan: import('@prisma/client').Plan }) | null;
+  usage: { domains: number; mailboxes: number };
+  pendingPlanName?: string;
+  /** Account credit, US cents. */
+  creditCents: number;
+}
+
+async function loadBillingContext(organizationId: string): Promise<BillingContext> {
+  const [sub, domains, mailboxes, org] = await Promise.all([
+    prisma.subscription.findFirst({ where: { organizationId }, include: { plan: true }, orderBy: { createdAt: 'desc' } }),
+    prisma.domain.count({ where: { organizationId } }),
+    prisma.mailbox.count({ where: { organizationId } }),
+    prisma.organization.findUnique({ where: { id: organizationId } }),
+  ]);
+  const pendingPlan = sub?.pendingPlanId ? await prisma.plan.findUnique({ where: { id: sub.pendingPlanId } }) : null;
+  return { sub: sub as BillingContext['sub'], usage: { domains, mailboxes }, pendingPlanName: pendingPlan?.name, creditCents: org?.billingCreditCents ?? 0 };
+}
+
+function publicPlanQuote(q: PlanQuote, creditCents: number): unknown {
+  const { creditAppliedCents, dueCents } = applyCredit(q.amountCents, creditCents);
+  return {
+    planId: q.planId,
+    kind: q.kind,
+    /** What the customer pays now, after account credit. */
+    amountUsd: dueCents / 100,
+    grossUsd: q.amountCents / 100,
+    creditAppliedUsd: creditAppliedCents / 100,
+    interval: q.interval,
+    effectiveAt: q.effectiveAt.toISOString(),
+    periodEnd: q.periodEnd.toISOString(),
+    extraDomains: q.extraDomains,
+    blockedReason: q.blockedReason ?? null,
+    warnings: q.warnings,
+  };
+}
+
+/** What each plan costs this organization right now (renewal, prorated upgrade or scheduled downgrade), plus the domain add-on. */
+export async function getQuotes(organizationId: string, interval: BillingInterval, domainQuantity = 1): Promise<unknown> {
+  const ctx = await loadBillingContext(organizationId);
+  const plans = await prisma.plan.findMany({ where: { isActive: true }, orderBy: { annualPrice: 'asc' } });
+  const now = new Date();
+  const addonPlan = ctx.sub && isRunning(ctx.sub, now) && domainAddonAvailable(ctx.sub.plan);
+  const addon = addonPlan ? quoteDomainAddon(ctx.sub, domainQuantity, now, ctx.pendingPlanName) : null;
+  return {
+    creditUsd: ctx.creditCents / 100,
+    plans: plans.map((plan) => publicPlanQuote(quotePlan({ plan, interval, sub: ctx.sub, now, usage: ctx.usage, pendingPlanName: ctx.pendingPlanName }), ctx.creditCents)),
+    domainAddon: addon
+      ? {
+        quantity: addon.quantity,
+        amountUsd: applyCredit(addon.amountCents, ctx.creditCents).dueCents / 100,
+        creditAppliedUsd: applyCredit(addon.amountCents, ctx.creditCents).creditAppliedCents / 100,
+        pricePerYearUsd: addon.perYearCents / 100,
+        periodEnd: addon.periodEnd?.toISOString() ?? null,
+        includedDomains: ctx.sub!.plan.maxDomains,
+        extraDomains: ctx.sub!.extraDomains,
+        domainsInUse: ctx.usage.domains,
+        maxQuantity: MAX_DOMAIN_ADDON_QUANTITY,
+        blockedReason: addon.blockedReason ?? null,
+      }
+      : null,
+  };
+}
+
+/** Creates a Bachs checkout for `usdCents` and records the pending payment the webhook will apply. */
+async function startCheckout(organizationId: string, userId: string, usdCents: number, currency: SupportedCurrency, meta: CheckoutMeta & { interval?: BillingInterval }): Promise<{ checkoutUrl: string; reference: string; currency: SupportedCurrency; amount: string }> {
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (!user) throw notFound('User not found.');
-
-  const usdCents = priceForInterval(plan, interval);
-  if (!usdCents) throw new AppError(422, 'VALIDATION_ERROR', `The ${plan.name} plan is not available with ${INTERVAL_LABEL[interval]} billing.`);
 
   const reference = `aora_${organizationId.slice(0,8)}_${Date.now()}_${uuid().slice(0,6)}`;
   const amountMinor = minorUnitsFor(usdCents, currency);
@@ -45,8 +110,11 @@ export async function initiateBachsCheckout(organizationId: string, userId: stri
     availableCurrencies().filter((c) => c !== currency).map((c) => [c, formatAmount(minorUnitsFor(usdCents, c))]),
   ) as Partial<Record<SupportedCurrency, string>>;
 
+  const bachsMeta: Record<string, string> = { organizationId, userId };
+  for (const [key, value] of Object.entries(meta)) if (value !== undefined && value !== null) bachsMeta[key] = String(value);
+
   const result = await createCheckout({ email: user.email, name: user.name, amount, currency, reference, currencyOptions,
-    metadata: { organizationId, planId: plan.id, userId, interval }, idempotencyKey: `checkout:${reference}` });
+    metadata: bachsMeta, idempotencyKey: `checkout:${reference}` });
 
   // Only persist a pending payment after Bachs has accepted the checkout.
   // This prevents abandoned records when credentials are absent or Bachs is
@@ -62,48 +130,72 @@ export async function initiateBachsCheckout(organizationId: string, userId: stri
       paystackReference: reference,
       idempotencyKey: reference,
       // currencyOptions: the other prices offered, accepted by the webhook too.
-      metadata: { planId: plan.id, interval, usdCents, currencyOptions } as unknown as object,
+      metadata: { ...meta, usdCents, currencyOptions } as unknown as object,
     },
   });
-  return { checkoutUrl: result.checkoutUrl, reference, currency, amount, interval };
+  return { checkoutUrl: result.checkoutUrl, reference, currency, amount };
 }
 
-/** Adds one billing period to `start`. Month ends clamp (31 Aug + 6 months → 28/29 Feb). */
-export function addBillingPeriod(start: Date, interval: BillingInterval): Date {
-  const end = new Date(start);
-  const day = end.getUTCDate();
-  end.setUTCDate(1);
-  end.setUTCMonth(end.getUTCMonth() + INTERVAL_MONTHS[interval]);
-  const lastDay = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth() + 1, 0)).getUTCDate();
-  end.setUTCDate(Math.min(day, lastDay));
-  return end;
+type CheckoutResult = { checkoutUrl: string | null; reference: string | null; currency: SupportedCurrency; amount: string; paidWithCredit: boolean };
+
+/**
+ * Charges `grossCents`, spending account credit first. When credit covers it
+ * all, the purchase is applied immediately with no payment page.
+ */
+async function checkoutWithCredit(organizationId: string, userId: string, grossCents: number, creditCents: number, currency: SupportedCurrency, meta: CheckoutMeta & { interval?: BillingInterval }): Promise<CheckoutResult> {
+  const { creditAppliedCents, dueCents } = applyCredit(grossCents, creditCents);
+  if (dueCents === 0) {
+    const fullMeta: CheckoutMeta = { ...meta, usdCents: 0, creditCents: creditAppliedCents };
+    const applied = await applyPaidCheckout(organizationId, fullMeta);
+    if (!applied) throw new AppError(409, 'CONFLICT', 'We could not apply this purchase. Please try again.');
+    await recordPaidCheckout(organizationId, applied, { amount: 0, currency: 'USD' }, fullMeta, `credit:${userId}:${Date.now()}`);
+    void onSubscriptionActivated(organizationId);
+    return { checkoutUrl: null, reference: null, currency: 'USD', amount: '0.00', paidWithCredit: true };
+  }
+  const result = await startCheckout(organizationId, userId, dueCents, currency, { ...meta, creditCents: creditAppliedCents });
+  return { ...result, paidWithCredit: false };
 }
+
+export async function initiateBachsCheckout(organizationId: string, userId: string, planId: string, currency: SupportedCurrency, interval: BillingInterval = 'yearly'): Promise<CheckoutResult & { interval: BillingInterval; kind: string }> {
+  const plan = await prisma.plan.findUnique({ where: { id: planId } });
+  if (!plan || !plan.isActive) throw notFound('Plan not found.');
+  const ctx = await loadBillingContext(organizationId);
+  const quote = quotePlan({ plan, interval, sub: ctx.sub, now: new Date(), usage: ctx.usage, pendingPlanName: ctx.pendingPlanName });
+  if (quote.blockedReason) throw new AppError(409, 'CONFLICT', quote.blockedReason);
+
+  const result = await checkoutWithCredit(organizationId, userId, quote.amountCents, ctx.creditCents, currency, {
+    kind: quote.kind, planId: plan.id, interval: quote.interval, extraDomains: quote.extraDomains, fromPlanId: ctx.sub?.planId,
+  });
+  return { ...result, interval: quote.interval, kind: quote.kind };
+}
+
+export async function initiateDomainAddonCheckout(organizationId: string, userId: string, quantity: number, currency: SupportedCurrency): Promise<CheckoutResult> {
+  const ctx = await loadBillingContext(organizationId);
+  const quote = quoteDomainAddon(ctx.sub, quantity, new Date(), ctx.pendingPlanName);
+  if (quote.blockedReason) throw new AppError(409, 'CONFLICT', quote.blockedReason);
+  return checkoutWithCredit(organizationId, userId, quote.amountCents, ctx.creditCents, currency, { kind: 'domain_addon', quantity, planId: ctx.sub!.planId });
+}
+
+/** Cancels a scheduled downgrade before it starts; what was paid for it becomes account credit. */
+export async function cancelScheduledChange(organizationId: string, userId: string): Promise<{ creditUsd: number; balanceUsd: number; renewalDate: string }> {
+  const r = await cancelChange(organizationId, userId);
+  return { creditUsd: r.creditCents / 100, balanceUsd: r.balanceCents / 100, renewalDate: r.periodEnd.toISOString() };
+}
+
+export { addBillingPeriod };
 
 export function parseBillingInterval(value: unknown): BillingInterval | null {
   if (value === undefined || value === null || value === '') return 'yearly';
   return isBillingInterval(value) ? value : null;
 }
 
-export async function cancelSubscription(organizationId: string, userId: string, immediate = false): Promise<unknown> {
-  const sub = await prisma.subscription.findFirst({ where: { organizationId, status: { in: ['active', 'trialing', 'past_due'] } } });
-  if (!sub) throw notFound('No active subscription to cancel.');
-  if (immediate) {
-    const updated = await prisma.subscription.update({ where: { id: sub.id }, data: { status: 'cancelled', cancelledAt: new Date() } });
-    await createAuditLog({ action: 'SUBSCRIPTION_CANCELLED', actorId: userId, organizationId, resourceType: 'Subscription', resourceId: sub.id });
-    return updated;
-  }
-  // End-of-period cancellation
-  const graceEnd = sub.currentPeriodEnd ?? new Date(Date.now() + Number(process.env.SUBSCRIPTION_GRACE_PERIOD_DAYS ?? 7) * 24 * 60 * 60 * 1000);
-  const updated = await prisma.subscription.update({ where: { id: sub.id }, data: { status: 'cancelled', cancelledAt: new Date(), currentPeriodEnd: graceEnd } });
-  await createAuditLog({ action: 'SUBSCRIPTION_CANCELLED', actorId: userId, organizationId, resourceType: 'Subscription', resourceId: sub.id, metadata: { endOfPeriod: graceEnd.toISOString() } });
-  return updated;
-}
+type SubscriptionWithPlan = { id: string; planId: string; status: string; billingInterval?: string | null; currentPeriodEnd: Date | null; currentPeriodStart: Date | null; gracePeriodEndsAt?: Date | null; suspendedAt?: Date | null; extraDomains?: number | null; pendingPlanId?: string | null; pendingBillingInterval?: string | null; pendingChangeAt?: Date | null; pendingAmountCents?: number | null; plan: { name: string; slug?: string; maxDomains?: number; annualPrice: number; monthlyPrice: number | null; semiannualPrice?: number | null } };
 
-type SubscriptionWithPlan = { id: string; planId: string; status: string; billingInterval?: string | null; currentPeriodEnd: Date | null; currentPeriodStart: Date | null; gracePeriodEndsAt?: Date | null; suspendedAt?: Date | null; plan: { name: string; annualPrice: number; monthlyPrice: number | null; semiannualPrice?: number | null } };
-
-export function toPublicSubscription(sub: SubscriptionWithPlan): unknown {
+export function toPublicSubscription(sub: SubscriptionWithPlan, pendingPlanName?: string): unknown {
   const interval: BillingInterval = isBillingInterval(sub.billingInterval) ? sub.billingInterval : 'yearly';
-  const cents = priceForInterval(sub.plan, interval) ?? sub.plan.annualPrice;
+  const extraDomains = sub.extraDomains ?? 0;
+  // Renewal price includes the extra domains bought on top of the plan.
+  const cents = (priceForInterval(sub.plan, interval) ?? sub.plan.annualPrice) + extraDomains * domainAddonPrice(interval);
   return {
     id: sub.id,
     planId: sub.planId,
@@ -119,6 +211,12 @@ export function toPublicSubscription(sub: SubscriptionWithPlan): unknown {
     currentPeriodEnd: sub.currentPeriodEnd?.toISOString(),
     gracePeriodEndsAt: sub.gracePeriodEndsAt?.toISOString(),
     suspendedAt: sub.suspendedAt?.toISOString(),
+    extraDomains,
+    includedDomains: sub.plan.maxDomains,
+    domainAddonAvailable: sub.plan.slug ? domainAddonAvailable({ slug: sub.plan.slug }) : false,
+    pendingChange: sub.pendingPlanId && sub.pendingChangeAt
+      ? { planId: sub.pendingPlanId, planName: pendingPlanName ?? null, interval: isBillingInterval(sub.pendingBillingInterval) ? sub.pendingBillingInterval : interval, effectiveAt: sub.pendingChangeAt.toISOString(), amountUsd: (sub.pendingAmountCents ?? 0) / 100 }
+      : null,
   };
 }
 

@@ -19,6 +19,7 @@ import type {
   OnboardingStep,
   RegisterInput,
   Subscription,
+  BillingQuotes,
   UpdateMailboxInput,
 } from "@/types";
 import { USE_MOCK_API, API_BASE_URL } from "@/lib/constants/site";
@@ -206,12 +207,25 @@ export const api = {
       : http<Subscription | null>("/subscription"),
 
   createCheckout: (planId: string, interval: BillingInterval, currency: Currency = "USD") =>
-    http<{ checkoutUrl: string; reference: string; currency: Currency; amount: string; interval: BillingInterval }>("/subscriptions/checkout", {
+    // checkoutUrl is null when account credit paid for everything and the change is already applied.
+    http<{ checkoutUrl: string | null; reference: string | null; currency: Currency; amount: string; interval: BillingInterval; paidWithCredit: boolean }>("/subscriptions/checkout", {
       method: "POST",
       body: JSON.stringify({ planId, currency, interval }),
     }),
 
-  cancelSubscription: (id: string) => http<Subscription>(`/subscriptions/${id}/cancel`, { method: "POST" }),
+  getBillingQuotes: (interval: BillingInterval, domains = 1) =>
+    USE_MOCK_API
+      ? Promise.resolve({ data: { creditUsd: 0, plans: [], domainAddon: null } as BillingQuotes })
+      : http<BillingQuotes>(`/subscriptions/quotes?interval=${interval}&domains=${domains}`),
+
+  buyExtraDomains: (quantity: number, currency: Currency = "USD") =>
+    http<{ checkoutUrl: string | null; reference: string | null; currency: Currency; amount: string; paidWithCredit: boolean }>("/subscriptions/addons/domains", {
+      method: "POST",
+      body: JSON.stringify({ quantity, currency }),
+    }),
+
+  cancelScheduledChange: () =>
+    http<{ creditUsd: number; balanceUsd: number; renewalDate: string }>("/subscriptions/scheduled-change/cancel", { method: "POST" }),
 
   listInvoices: () =>
     USE_MOCK_API ? mockApi.listInvoices() : http<Invoice[]>("/billing/invoices"),

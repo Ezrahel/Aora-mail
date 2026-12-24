@@ -19,7 +19,7 @@ const PAGES = [
   { path: "/contact", name: "Contact", note: "Email, WhatsApp and Instagram contacts for support and sales." },
   { path: "/press", name: "Press kit", note: "Company facts, logos, brand colours and founder photo." },
   { path: "/status", name: "System status", note: "Live status of mail delivery, mailbox access, webmail and the dashboard." },
-  { path: "/faq", name: "FAQ", note: "Domains, DNS, mailbox limits, email apps, migration, billing and cancellation." },
+  { path: "/faq", name: "FAQ", note: "Domains, DNS, mailbox limits, email apps, migration, billing, plan changes and refunds." },
   { path: "/register", name: "Create an account", note: "Sign up; a 6-digit code sent by email confirms the address." },
 ];
 
@@ -30,7 +30,7 @@ function planBlock() {
       plan.priceSemiannualUsd != null ? `${formatUsd(plan.priceSemiannualUsd)}/6 months` : null,
       `${formatUsd(plan.priceYearlyUsd)}/year`,
     ].filter(Boolean).join(" · ");
-    return `### ${plan.name}\n\n- Price (USD): ${prices}\n- Mailboxes: ${plan.mailboxLimit === 1 ? "1" : `up to ${plan.mailboxLimit}`}\n- Storage: ${plan.storageGbPerMailbox} GB per mailbox\n- Includes: ${plan.features.join(", ")}\n- Sign up: ${SITE.url}/register?plan=${plan.slug}`;
+    return `### ${plan.name}\n\n- Price (USD): ${prices}\n- Mailboxes: ${plan.mailboxLimit === 1 ? "1" : `up to ${plan.mailboxLimit}`}\n- Storage: ${plan.mailboxLimit * plan.storageGbPerMailbox} GB total\n- Custom domains: ${plan.domainLimit === 1 ? "1" : `up to ${plan.domainLimit}`}\n- Includes: ${plan.features.join(", ")}\n- Sign up: ${SITE.url}/register?plan=${plan.slug}`;
   }).join("\n\n");
 }
 

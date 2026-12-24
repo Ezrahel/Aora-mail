@@ -3,6 +3,7 @@ import { getRedis } from '../../lib/redis';
 import { logger } from '../../common/logging/logger';
 import { env } from '../../config/env';
 import { availableCurrencies, minorUnitsFor } from '../payments/bachs.service';
+import { domainAddonAvailable } from '../subscriptions/plan-changes';
 
 export interface PlanEntitlements {
   maxMailboxes: number;
@@ -69,6 +70,7 @@ export function toPublicPlan(plan: { id: string; name: string; slug: string; des
     mailboxQuotaGb: plan.mailboxQuotaGb,
     maxDomains: plan.maxDomains,
     mailboxLimit: plan.maxMailboxes,
+    domainLimit: plan.maxDomains,
     storageGbPerMailbox: plan.mailboxQuotaGb,
     aliasesAllowed: plan.aliasesAllowed,
     forwardingAllowed: plan.forwardingAllowed,
@@ -78,11 +80,12 @@ export function toPublicPlan(plan: { id: string; name: string; slug: string; des
   };
 }
 
-function buildFeatures(plan: { maxMailboxes: number; mailboxQuotaGb: number; aliasesAllowed: boolean; forwardingAllowed: boolean; migrationIncluded: boolean }): string[] {
+function buildFeatures(plan: { maxMailboxes: number; maxDomains: number; mailboxQuotaGb: number; aliasesAllowed: boolean; forwardingAllowed: boolean; migrationIncluded: boolean }): string[] {
   const f: string[] = [];
   f.push(`${plan.maxMailboxes} mailbox${plan.maxMailboxes === 1 ? '' : 'es'}`);
-  f.push(`${plan.mailboxQuotaGb} GB per mailbox`);
-  f.push('Custom domain');
+  const totalGb = plan.maxMailboxes * plan.mailboxQuotaGb;
+  f.push(`${totalGb} GB total storage`);
+  f.push(plan.maxDomains === 1 ? '1 custom domain' : `Up to ${plan.maxDomains} custom domains`);
   f.push('Webmail');
   f.push('IMAP/SMTP');
   if (plan.aliasesAllowed) f.push('Aliases');
@@ -91,11 +94,12 @@ function buildFeatures(plan: { maxMailboxes: number; mailboxQuotaGb: number; ali
   return f;
 }
 
-export function getEntitlements(plan: { maxMailboxes: number; maxDomains: number; mailboxQuotaGb: number; aliasesAllowed: boolean; forwardingAllowed: boolean; migrationIncluded: boolean; sendLimitPerHour?: number }): PlanEntitlements {
+/** The plan's limits, plus any extra domains bought on top of it. */
+export function getEntitlements(plan: { maxMailboxes: number; maxDomains: number; mailboxQuotaGb: number; aliasesAllowed: boolean; forwardingAllowed: boolean; migrationIncluded: boolean; sendLimitPerHour?: number }, extraDomains = 0): PlanEntitlements {
   return {
     sendLimitPerHour: plan.sendLimitPerHour ?? 100,
     maxMailboxes: plan.maxMailboxes,
-    maxDomains: plan.maxDomains,
+    maxDomains: plan.maxDomains + Math.max(0, extraDomains),
     mailboxQuotaGb: plan.mailboxQuotaGb,
     aliasesAllowed: plan.aliasesAllowed,
     forwardingAllowed: plan.forwardingAllowed,
@@ -110,7 +114,7 @@ export async function getOrganizationEntitlements(organizationId: string): Promi
     orderBy: { createdAt: 'desc' },
   });
   if (!sub) return null;
-  return getEntitlements(sub.plan);
+  return getEntitlements(sub.plan, sub.extraDomains);
 }
 
 export async function checkEntitlement(organizationId: string, check: (e: PlanEntitlements) => boolean): Promise<boolean> {
@@ -144,6 +148,8 @@ export interface ServiceState {
   status: string | null;
   /** True only for paid/trialing subscriptions — required to create resources. */
   canProvision: boolean;
+  /** True when the current plan can buy extra domains. */
+  domainAddonAvailable?: boolean;
 }
 
 export async function getServiceState(organizationId: string): Promise<ServiceState> {
@@ -153,7 +159,7 @@ export async function getServiceState(organizationId: string): Promise<ServiceSt
     orderBy: { createdAt: 'desc' },
   });
   if (!sub) return { entitlements: null, status: null, canProvision: false };
-  return { entitlements: getEntitlements(sub.plan), status: sub.status, canProvision: PROVISIONING_STATUSES.includes(sub.status) };
+  return { entitlements: getEntitlements(sub.plan, sub.extraDomains), status: sub.status, canProvision: PROVISIONING_STATUSES.includes(sub.status), domainAddonAvailable: domainAddonAvailable(sub.plan) };
 }
 
 /** Mailcow domain limits derived from the plan — never from client input. */
